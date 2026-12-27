@@ -29,21 +29,24 @@ A desktop app built for the [nudl project](https://github.com/chenxiaolong/nudl)
 
 ## Install
 
-Installers appear on [GitHub Releases][releases] once a release is published. If none is available, [build from source](#build-from-source).
+Get published installers from [GitHub Releases][releases]. The unsigned 0.1.3 preview is also available from the CI links below. CI downloads require GitHub sign-in and expire.
 
 ### Windows
 
-Download the [x64 Setup installer][releases] (`-setup.exe`) and run it. Preview builds may be unsigned.
+Download the [Windows x64 CI package][windows-preview], extract the ZIP, and run `nudlr-windows-x64-setup.exe`.
 
 ### macOS
 
-Download the [universal DMG][releases] for Apple silicon or Intel. Open it and drag **nudlr** to Applications. Preview builds may be unsigned.
+Download the [macOS CI package][mac-preview], extract the ZIP, and open `nudlr-macos-universal.dmg` on Apple silicon or Intel. Drag **nudlr** to Applications. The preview is not notarized.
 
 ### Linux
 
-Download the [x64 DEB or AppImage][releases]. On Debian or Ubuntu, use the `.deb`. On other compatible x64 distributions, mark the `.AppImage` executable and open it. USB handling requires `lsblk`, `findmnt`, and `udisksctl`.
+Download the [Linux x64 CI package][linux-preview] and extract the ZIP. On Debian or Ubuntu, use `nudlr-linux-x64.deb`. On other compatible x64 distributions, mark `nudlr-linux-x64.AppImage` executable and open it. USB handling requires `lsblk`, `findmnt`, and `udisksctl`.
 
 [releases]: https://github.com/distantsoil/nudlr/releases
+[windows-preview]: https://github.com/distantsoil/nudlr/actions/runs/52186602028/artifacts/18006788391
+[mac-preview]: https://github.com/distantsoil/nudlr/actions/runs/52186602028/artifacts/18005739438
+[linux-preview]: https://github.com/distantsoil/nudlr/actions/runs/52186602028/artifacts/18007335750
 
 ## Prepare a USB update
 
@@ -75,12 +78,4 @@ nudlr’s original code is licensed under the [Apache License 2.0](LICENSE). Kee
 
 Install Node.js 22+, Rust 1.94+, and the [Tauri 2 platform prerequisites](https://v2.tauri.app/start/prerequisites/). Then run `npm ci` and `npm start`. On the target OS, `npm run package` writes packages to `src-tauri/target/release/bundle/`. For Windows setup only, use `npm run package -- --bundles nsis`. Linux USB handling needs `lsblk`, `findmnt`, and `udisksctl`. The installed app needs neither Electron nor Node. Local packages are unsigned.
 
-On first use, nudlr downloads the pinned [nudl binary release](https://github.com/chenxiaolong/nudl/releases/tag/v1.4.0) directly from upstream and checks its checksum before running it. Packages include the nudl notice and license text, not the downloader.
-
-## Cut a GitHub release
-
-Run **Build desktop release** manually to generate test installers without creating a release. When ready, push a `vMAJOR.MINOR.PATCH` tag matching the versions in `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`. After all builds pass, Actions will create a **draft** with Windows x64 Setup, a universal macOS DMG, Linux x64 DEB and AppImage packages, and `SHA256SUMS`. Check the unsigned installers before publishing the draft.
-
-Do not bundle or mirror `nudl` without first reviewing [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6) and providing the required corresponding source for the exact binary. When updating the pinned downloader, update its source and license references with it.
-
-For the repository’s **Social preview**, upload [`assets/social/nudlr-social-preview.png`](assets/social/nudlr-social-preview.png) under **Settings → General → Social preview**. Suggested topics: `rust`, `rust-lang`, `tauri`, `desktop-app`, `firmware`, `infotainment`, `hyundai`, `kia`, `genesis`.
+On first use, nudlr downloads the pinned [nudl binary release](https://github.com/chenxiaolong/nudl/releases/tag/v1.4.0) directly from upstream and checks its checksum. See the [third-party notice](THIRD-PARTY-NOTICES.md) for source and license details.

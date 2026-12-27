@@ -7,3 +7,5 @@
 - [Full license text](licenses/nudl-GPL-3.0.txt)
 
 The nudlr installer does not contain the nudl executable or source code. On first use, nudlr downloads the unmodified binary from the upstream release and runs it as a separate program. The GPL notice above applies to nudl; it does not specify a license for nudlr's own code or for vehicle firmware.
+
+If a future build bundles or mirrors `nudl`, review [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6) and provide the corresponding source for the exact binary. Keep the source and license references in sync with the pinned release.

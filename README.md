@@ -29,24 +29,26 @@ A desktop app built for the [nudl project](https://github.com/chenxiaolong/nudl)
 
 ## Install
 
-Get published installers from [GitHub Releases][releases]. The unsigned 0.1.3 preview is also available from the CI links below. CI downloads require GitHub sign-in and expire.
+Download the latest installers below or browse [GitHub Releases][releases]. Builds are unsigned. Check your download against [SHA256SUMS][checksums].
 
 ### Windows
 
-Download the [Windows x64 CI package][windows-preview], extract the ZIP, and run `nudlr-windows-x64-setup.exe`.
+Download and run the [Windows x64 Setup installer][windows].
 
 ### macOS
 
-Download the [macOS CI package][mac-preview], extract the ZIP, and open `nudlr-macos-universal.dmg` on Apple silicon or Intel. Drag **nudlr** to Applications. The preview is not notarized.
+Open the [universal macOS DMG][macos] on Apple silicon or Intel and drag **nudlr** to Applications. The app is not notarized.
 
 ### Linux
 
-Download the [Linux x64 CI package][linux-preview] and extract the ZIP. On Debian or Ubuntu, use `nudlr-linux-x64.deb`. On other compatible x64 distributions, mark `nudlr-linux-x64.AppImage` executable and open it. USB handling requires `lsblk`, `findmnt`, and `udisksctl`.
+On Debian or Ubuntu, download the [Linux x64 DEB][linux-deb]. On other compatible x64 distributions, download the [Linux x64 AppImage][linux-appimage], mark it executable, and open it. USB handling requires `lsblk`, `findmnt`, and `udisksctl`.
 
 [releases]: https://github.com/distantsoil/nudlr/releases
-[windows-preview]: https://github.com/distantsoil/nudlr/actions/runs/52186602028/artifacts/18006788391
-[mac-preview]: https://github.com/distantsoil/nudlr/actions/runs/52186602028/artifacts/18005739438
-[linux-preview]: https://github.com/distantsoil/nudlr/actions/runs/52186602028/artifacts/18007335750
+[windows]: https://github.com/distantsoil/nudlr/releases/latest/download/nudlr-windows-x64-setup.exe
+[macos]: https://github.com/distantsoil/nudlr/releases/latest/download/nudlr-macos-universal.dmg
+[linux-deb]: https://github.com/distantsoil/nudlr/releases/latest/download/nudlr-linux-x64.deb
+[linux-appimage]: https://github.com/distantsoil/nudlr/releases/latest/download/nudlr-linux-x64.AppImage
+[checksums]: https://github.com/distantsoil/nudlr/releases/latest/download/SHA256SUMS
 
 ## Prepare a USB update
 

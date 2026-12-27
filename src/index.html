@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>nudlr</title>
+  <link rel="stylesheet" href="app.css">
+  <script type="module" src="renderer.mjs"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><svg viewBox="0 0 512 512" width="32" height="32" aria-hidden="true"><rect width="512" height="512" rx="128" fill="currentColor"/><path d="M135 366V146l242 220V146m-61 162 61 58 58-58" fill="none" stroke="var(--button-text)" stroke-width="35" stroke-linecap="round" stroke-linejoin="round"/></svg> nudlr</div>
+    <nav aria-label="App sections">
+      <button type="button" data-nav="home" aria-current="page">Guided update</button>
+      <button type="button" data-nav="verify">Verify USB</button>
+      <button type="button" data-nav="tools">Source &amp; tools</button>
+      <button type="button" data-nav="logs">Logs</button>
+      <button type="button" data-nav="about">About</button>
+    </nav>
+    <p class="source"><span id="engineStatus">Public stock firmware</span><small>No archive account needed</small></p>
+  </aside>
+  <main>
+    <ol id="steps" aria-label="Update steps" hidden><li>Match vehicle</li><li>Choose destination</li><li>Download &amp; verify</li><li>Finish</li></ol>
+    <h1 id="title" tabindex="-1"></h1>
+    <p id="intro" class="intro"></p>
+    <section id="activity" class="notice" aria-label="Current operation" hidden>
+      <div class="activity-body">
+        <strong id="phase" role="status"></strong>
+        <progress id="progress" max="100" aria-label="Current operation" aria-describedby="detail"></progress>
+        <p id="detail"></p>
+      </div>
+      <button type="button" id="stop" class="secondary" hidden>Stop</button>
+    </section>
+    <p id="error" class="notice error" role="alert" hidden></p>
+    <div id="content"></div>
+  </main>
+</body>
+</html>

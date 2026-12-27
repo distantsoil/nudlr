@@ -1,0 +1,16 @@
+{
+  "name": "nudlr",
+  "version": "0.1.3",
+  "license": "Apache-2.0",
+  "private": true,
+  "description": "Guided stock infotainment firmware downloads and USB preparation",
+  "type": "module",
+  "scripts": {
+    "start": "tauri dev",
+    "test": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "package": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}

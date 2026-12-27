@@ -1,0 +1,113 @@
+name: Build desktop release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Check release versions
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import assert from 'node:assert/strict';
+          const read = (path) => readFileSync(path, 'utf8');
+          const json = (path) => JSON.parse(read(path));
+          const { version } = json('package.json');
+          assert.match(version, /^\d+\.\d+\.\d+$/);
+          assert.equal(json('package-lock.json').packages[''].version, version);
+          assert.equal(json('src-tauri/tauri.conf.json').version, version);
+          assert.equal(read('src-tauri/Cargo.toml').match(/^version = "(.+)"$/m)?.[1], version);
+          if (process.env.GITHUB_REF_TYPE === 'tag') assert.equal(process.env.GITHUB_REF_NAME, `v${version}`);
+          JS
+
+  build:
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            artifact: windows-x64
+            args: --bundles nsis
+          - runner: macos-15
+            artifact: macos-universal
+            args: --target universal-apple-darwin --bundles dmg
+          - runner: ubuntu-24.04
+            artifact: linux-x64
+            args: --bundles deb,appimage
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          if [[ "$RUNNER_OS" == 'macOS' ]]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+      - run: npm ci
+      - run: node --check src/renderer.mjs
+      - run: npm test -- --locked
+      - run: npm run package -- ${{ matrix.args }}
+      - name: Collect installers
+        shell: bash
+        run: |
+          shopt -s failglob
+          mkdir -p dist
+          case "$RUNNER_OS" in
+            Windows)
+              cp -- src-tauri/target/release/bundle/nsis/*-setup.exe dist/nudlr-windows-x64-setup.exe ;;
+            macOS)
+              cp -- src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg dist/nudlr-macos-universal.dmg ;;
+            Linux)
+              cp -- src-tauri/target/release/bundle/deb/*.deb dist/nudlr-linux-x64.deb
+              cp -- src-tauri/target/release/bundle/appimage/*.AppImage dist/nudlr-linux-x64.AppImage ;;
+            *) exit 1 ;;
+          esac
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/
+          if-no-files-found: error
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          path: release
+          merge-multiple: true
+      - name: Create draft with SHA-256 checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: release
+        run: |
+          set -euo pipefail
+          assets=(nudlr-windows-x64-setup.exe nudlr-macos-universal.dmg nudlr-linux-x64.deb nudlr-linux-x64.AppImage)
+          sha256sum -- "${assets[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "nudlr $GITHUB_REF_NAME" --generate-notes \
+            --notes 'Unsigned preview packages. Review the platform installers before publishing.' \
+            "${assets[@]}" SHA256SUMS

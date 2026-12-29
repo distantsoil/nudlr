@@ -37,14 +37,26 @@ jobs:
           - runner: windows-latest
             artifact: windows-x64
             args: --bundles nsis
+            sign: true
           - runner: macos-15
             artifact: macos-universal
-            args: --target universal-apple-darwin --bundles dmg
+            # `app` keeps the .app on disk so its signature can be checked after the build.
+            args: --target universal-apple-darwin --bundles app,dmg
+            sign: true
           # Oldest supported Ubuntu LTS: glibc is only as old as the build host.
           - runner: ubuntu-22.04
             artifact: linux-x64
             args: --bundles deb,appimage
     runs-on: ${{ matrix.runner }}
+    # Signing secrets live in the `release` environment, which only version tags may use.
+    # Without them (branch builds, or a platform not set up yet) the package is built unsigned.
+    environment: ${{ github.ref_type == 'tag' && matrix.sign && 'release' || '' }}
+    permissions:
+      contents: read
+      id-token: write # Azure login for Windows signing
+    env:
+      SIGN_WINDOWS: ${{ secrets.AZURE_CLIENT_ID != '' }}
+      SIGN_MACOS: ${{ secrets.APPLE_CERT_P12_BASE64 != '' }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.2.0
@@ -67,7 +79,69 @@ jobs:
       - run: npm ci
       - run: node --check src/renderer.mjs
       - run: npm test -- --locked
-      - run: npm run package -- ${{ matrix.args }}
+      - name: Azure login for Windows signing
+        if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
+        uses: azure/login@v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Windows signing setup
+        if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
+        env:
+          SIGN_ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          SIGN_ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          SIGN_PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # The federated login cannot be renewed after a few minutes, so fetch the signing
+          # token now; the Azure CLI caches it for the build that follows.
+          az account get-access-token --scope https://codesigning.azure.net/.default --output none
+          if ($LASTEXITCODE) { throw 'could not get an Artifact Signing token' }
+          $client = Join-Path $env:RUNNER_TEMP 'artifactsigning'
+          Invoke-WebRequest -Uri 'https://api.nuget.org/v3-flatcontainer/microsoft.artifactsigning.client/1.0.151/microsoft.artifactsigning.client.1.0.151.nupkg' -OutFile "$client.zip"
+          if ((Get-FileHash -Algorithm SHA256 -Path "$client.zip").Hash -ne '35375A4BC4E1102DA729FC3D8D9925F774C3BAAE6B8B7FF6398D948CA9AB0D8A') { throw 'the Artifact Signing client does not match its pinned SHA-256' }
+          Expand-Archive -Path "$client.zip" -DestinationPath $client
+          $dlib = Get-ChildItem -Path $client -Recurse -Filter Azure.CodeSigning.Dlib.dll | Where-Object { $_.FullName -like '*\x64\*' } | Select-Object -First 1
+          $signtool = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" | Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+          if (-not $dlib -or -not $signtool) { throw 'signtool.exe or Azure.CodeSigning.Dlib.dll not found' }
+          $meta = Join-Path $env:RUNNER_TEMP 'signing-metadata.json'
+          [ordered]@{
+            Endpoint               = $env:SIGN_ENDPOINT
+            CodeSigningAccountName = $env:SIGN_ACCOUNT
+            CertificateProfileName = $env:SIGN_PROFILE
+            # Only the Azure CLI login above may sign.
+            ExcludeCredentials     = @('EnvironmentCredential', 'WorkloadIdentityCredential', 'ManagedIdentityCredential', 'SharedTokenCacheCredential', 'VisualStudioCredential', 'VisualStudioCodeCredential', 'AzurePowerShellCredential', 'AzureDeveloperCliCredential', 'InteractiveBrowserCredential')
+          } | ConvertTo-Json | Set-Content -Path $meta
+          # Tauri runs this for the app, the uninstaller and the installer.
+          $conf = Join-Path $env:RUNNER_TEMP 'tauri-sign.json'
+          @{ bundle = @{ windows = @{ signCommand = @{
+            cmd  = $signtool.FullName
+            args = @('sign', '/fd', 'SHA256', '/tr', 'http://timestamp.acs.microsoft.com', '/td', 'SHA256', '/dlib', $dlib.FullName, '/dmdf', $meta, '%1')
+          } } } } | ConvertTo-Json -Depth 5 | Set-Content -Path $conf
+          "TAURI_SIGN_ARGS=--config $conf" >> $env:GITHUB_ENV
+      - name: macOS signing setup
+        if: runner.os == 'macOS' && env.SIGN_MACOS == 'true'
+        env:
+          CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          SIGN_NAME: ${{ vars.APPLE_DEVELOPER_ID_NAME }}
+          NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          umask 077
+          printf '%s\n' "$NOTARY_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+          # Tauri signs, notarizes and staples the app when these are set.
+          {
+            echo "APPLE_CERTIFICATE=$(printf '%s' "$CERT_P12_BASE64" | tr -d '[:space:]')"
+            echo "APPLE_CERTIFICATE_PASSWORD=$CERT_PASSWORD"
+            echo "APPLE_SIGNING_IDENTITY=$SIGN_NAME"
+            echo "APPLE_API_ISSUER=$NOTARY_ISSUER"
+            echo "APPLE_API_KEY=$NOTARY_KEY_ID"
+            echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/AuthKey.p8"
+          } >> "$GITHUB_ENV"
+      - run: npm run package -- ${{ matrix.args }} ${{ env.TAURI_SIGN_ARGS }}
       - name: Collect installers
         shell: bash
         run: |
@@ -80,9 +154,27 @@ jobs:
               cp -- src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg dist/nudlr-macos-universal.dmg ;;
             Linux)
               cp -- src-tauri/target/release/bundle/deb/*.deb dist/nudlr-linux-x64.deb
-              cp -- src-tauri/target/release/bundle/appimage/*.AppImage dist/nudlr-linux-x64.AppImage ;;
+              cp -- src-tauri/target/release/bundle/appimage/*.AppImage dist/nudlr-x86_64.AppImage ;;
             *) exit 1 ;;
           esac
+      - name: Check the Windows signatures
+        if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
+        env:
+          PUBLISHER: ${{ vars.ARTIFACT_SIGNING_PUBLISHER }}
+        run: |
+          foreach ($file in 'src-tauri\target\release\nudlr.exe', 'dist\nudlr-windows-x64-setup.exe') {
+            $sig = Get-AuthenticodeSignature -FilePath $file
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch "CN=$([regex]::Escape($env:PUBLISHER))(,|$)") {
+              throw "$file is not signed by $($env:PUBLISHER): $($sig.Status) $($sig.SignerCertificate.Subject)"
+            }
+          }
+      - name: Check the macOS signature and notarization
+        if: runner.os == 'macOS' && env.SIGN_MACOS == 'true'
+        run: |
+          app=src-tauri/target/universal-apple-darwin/release/bundle/macos/nudlr.app
+          codesign --verify --deep --strict "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute -vv "$app"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: ${{ matrix.artifact }}
@@ -106,9 +198,9 @@ jobs:
         working-directory: release
         run: |
           set -euo pipefail
-          assets=(nudlr-windows-x64-setup.exe nudlr-macos-universal.dmg nudlr-linux-x64.deb nudlr-linux-x64.AppImage)
+          assets=(nudlr-windows-x64-setup.exe nudlr-macos-universal.dmg nudlr-linux-x64.deb nudlr-x86_64.AppImage)
           sha256sum -- "${assets[@]}" > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "nudlr $GITHUB_REF_NAME" --generate-notes \
-            --notes 'Unsigned preview packages. Review the platform installers before publishing.' \
+            --notes 'Preview packages. Review the platform installers before publishing.' \
             "${assets[@]}" SHA256SUMS

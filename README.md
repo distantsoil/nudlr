@@ -29,7 +29,7 @@ A desktop app built for the [nudl project](https://github.com/chenxiaolong/nudl)
 
 ## Install
 
-Download the latest installers below or browse [GitHub Releases][releases]. Builds are unsigned. Check your download against [SHA256SUMS][checksums].
+Download the latest installers below or browse [GitHub Releases][releases]. The Windows installer is signed by Mark Crowle-Groves. The macOS and Linux packages are unsigned. Check your download against [SHA256SUMS][checksums].
 
 ### Windows
 
@@ -47,7 +47,7 @@ On Debian or Ubuntu, download the [Linux x64 DEB][linux-deb]. On other compatibl
 [windows]: https://github.com/distantsoil/nudlr/releases/latest/download/nudlr-windows-x64-setup.exe
 [macos]: https://github.com/distantsoil/nudlr/releases/latest/download/nudlr-macos-universal.dmg
 [linux-deb]: https://github.com/distantsoil/nudlr/releases/latest/download/nudlr-linux-x64.deb
-[linux-appimage]: https://github.com/distantsoil/nudlr/releases/latest/download/nudlr-linux-x64.AppImage
+[linux-appimage]: https://github.com/distantsoil/nudlr/releases/latest/download/nudlr-x86_64.AppImage
 [checksums]: https://github.com/distantsoil/nudlr/releases/latest/download/SHA256SUMS
 
 ## Prepare a USB update

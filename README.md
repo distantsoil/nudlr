@@ -29,7 +29,7 @@ A desktop app built for the [nudl project](https://github.com/chenxiaolong/nudl)
 
 ## Install
 
-Download the latest installers below or browse [GitHub Releases][releases]. The Windows installer is signed by Mark Crowle-Groves. The macOS and Linux packages are unsigned. Check your download against [SHA256SUMS][checksums].
+Download the latest installers below or browse [GitHub Releases][releases]. The Windows and macOS packages are signed by Mark Crowle-Groves, and the macOS app is notarized by Apple. The Linux packages are unsigned. Check your download against [SHA256SUMS][checksums].
 
 ### Windows
 
@@ -37,7 +37,7 @@ Download and run the [Windows x64 Setup installer][windows].
 
 ### macOS
 
-Open the [universal macOS DMG][macos] on Apple silicon or Intel and drag **nudlr** to Applications. The app is not notarized.
+Open the [universal macOS DMG][macos] on Apple silicon or Intel and drag **nudlr** to Applications.
 
 ### Linux
 

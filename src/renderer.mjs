@@ -413,7 +413,9 @@ for (const node of nav) node.onclick = () => { if (!busy) pages[node.dataset.nav
 try {
   app = await api.state();
   log = app.logText;
-  const country = new Intl.Locale(navigator.language).region;
+  // WebKitGTK reports "C" under LANG=C.UTF-8, which Intl.Locale rejects; keep the default region.
+  let country;
+  try { country = new Intl.Locale(navigator.language).region; } catch {}
   if (app.regions.includes(country)) selectors.region = country;
   home();
   if (app.startupWarning) setError(app.startupWarning);

@@ -162,7 +162,10 @@ jobs:
         env:
           PUBLISHER: ${{ vars.ARTIFACT_SIGNING_PUBLISHER }}
         run: |
-          foreach ($file in 'src-tauri\target\release\nudlr.exe', 'dist\nudlr-windows-x64-setup.exe') {
+          # The app as it will be installed: Tauri puts the unsigned build back in target\ afterwards.
+          $unpacked = Join-Path $env:RUNNER_TEMP 'unpacked'
+          7z e "-o$unpacked" dist\nudlr-windows-x64-setup.exe nudlr.exe | Out-Null
+          foreach ($file in "$unpacked\nudlr.exe", 'dist\nudlr-windows-x64-setup.exe') {
             $sig = Get-AuthenticodeSignature -FilePath $file
             if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch "CN=$([regex]::Escape($env:PUBLISHER))(,|$)") {
               throw "$file is not signed by $($env:PUBLISHER): $($sig.Status) $($sig.SignerCertificate.Subject)"

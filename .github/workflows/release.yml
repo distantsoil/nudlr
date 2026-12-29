@@ -40,7 +40,8 @@ jobs:
           - runner: macos-15
             artifact: macos-universal
             args: --target universal-apple-darwin --bundles dmg
-          - runner: ubuntu-24.04
+          # Oldest supported Ubuntu LTS: glibc is only as old as the build host.
+          - runner: ubuntu-22.04
             artifact: linux-x64
             args: --bundles deb,appimage
     runs-on: ${{ matrix.runner }}

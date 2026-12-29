@@ -201,15 +201,16 @@ fn linux_volumes(json: &str) -> Result<Vec<Volume>> {
     Ok(volumes)
 }
 
+// NAME is required: without a tree column lsblk prints partitions as flat
+// top-level entries, so mounted partitions would be skipped.
+#[cfg(target_os = "linux")]
+const LSBLK_COLUMNS: &str = "NAME,PATH,TYPE,TRAN,FSTYPE,MOUNTPOINTS,LABEL,UUID,MAJ:MIN";
+
 #[cfg(target_os = "linux")]
 async fn volumes() -> Result<Vec<Volume>> {
     linux_volumes(
         &run(
-            command("lsblk").args([
-                "--json",
-                "--output",
-                "PATH,TYPE,TRAN,FSTYPE,MOUNTPOINTS,LABEL,UUID,MAJ:MIN",
-            ]),
+            command("lsblk").args(["--json", "--output", LSBLK_COLUMNS]),
             &CancellationToken::new(),
             |_| {},
             |_| {},
@@ -382,10 +383,11 @@ mod tests {
     use super::*;
     #[test]
     fn excludes_external_boot_disks_and_marks_shared_devices() -> Result<()> {
-        let data = r#"{"blockdevices":[{"path":"/dev/sda","type":"disk","tran":"usb","mountpoints":["/"]},{"path":"/dev/sdb","type":"disk","tran":"usb","children":[{"path":"/dev/sdb1","type":"part","uuid":"first","maj:min":"8:1","mountpoints":["/media/STOCK"]},{"path":"/dev/sdb2","type":"part","uuid":"second","maj:min":"8:2","mountpoints":["/media/OTHER"]}]}]}"#;
+        let data = r#"{"blockdevices":[{"name":"sda","path":"/dev/sda","type":"disk","tran":"usb","mountpoints":["/"]},{"name":"sdb","path":"/dev/sdb","type":"disk","tran":"usb","mountpoints":[null],"children":[{"name":"sdb1","path":"/dev/sdb1","type":"part","tran":"usb","fstype":"exfat","label":"USB 64GB","uuid":"first","maj:min":"8:1","mountpoints":["/run/media/user/USB 64GB"]},{"name":"sdb2","path":"/dev/sdb2","type":"part","tran":"usb","uuid":"second","maj:min":"8:2","mountpoints":["/media/OTHER"]}]}]}"#;
         let result = linux_volumes(data)?;
         assert_eq!(result.len(), 2);
         assert!(result.iter().all(|v| v.device == "/dev/sdb" && v.shared));
+        assert_eq!(result[0].root, Path::new("/run/media/user/USB 64GB"));
         Ok(())
     }
 }

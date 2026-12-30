@@ -39,6 +39,12 @@ Download and run the [Windows x64 Setup installer][windows].
 
 Open the [universal macOS DMG][macos] on Apple silicon or Intel and drag **nudlr** to Applications.
 
+Or install it with [Homebrew](https://brew.sh):
+
+```sh
+brew install --cask distantsoil/tap/nudlr
+```
+
 ### Linux
 
 On Debian or Ubuntu, download the [Linux x64 DEB][linux-deb]. On other compatible x64 distributions, download the [Linux x64 AppImage][linux-appimage], mark it executable, and open it. USB handling requires `lsblk`, `findmnt`, and `udisksctl`.

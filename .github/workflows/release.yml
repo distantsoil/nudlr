@@ -151,7 +151,9 @@ jobs:
             Windows)
               cp -- src-tauri/target/release/bundle/nsis/*-setup.exe dist/nudlr-windows-x64-setup.exe ;;
             macOS)
-              cp -- src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg dist/nudlr-macos-universal.dmg ;;
+              cp -- src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg dist/nudlr-macos-universal.dmg
+              # The in-app updater replaces the .app, so it needs an archive instead of the DMG.
+              COPYFILE_DISABLE=1 tar -czf dist/nudlr-macos-universal.app.tar.gz -C src-tauri/target/universal-apple-darwin/release/bundle/macos nudlr.app ;;
             Linux)
               cp -- src-tauri/target/release/bundle/deb/*.deb dist/nudlr-linux-x64.deb
               cp -- src-tauri/target/release/bundle/appimage/*.AppImage dist/nudlr-x86_64.AppImage ;;
@@ -174,7 +176,9 @@ jobs:
       - name: Check the macOS signature and notarization
         if: runner.os == 'macOS' && env.SIGN_MACOS == 'true'
         run: |
-          app=src-tauri/target/universal-apple-darwin/release/bundle/macos/nudlr.app
+          # Check the app as the updater will unpack it.
+          tar -xzf dist/nudlr-macos-universal.app.tar.gz -C "$RUNNER_TEMP"
+          app="$RUNNER_TEMP/nudlr.app"
           codesign --verify --deep --strict "$app"
           xcrun stapler validate "$app"
           spctl --assess --type execute -vv "$app"
@@ -188,20 +192,48 @@ jobs:
     if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-24.04
+    environment: release
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
       - uses: actions/download-artifact@v8.0.2
         with:
           path: release
           merge-multiple: true
+      # Installed apps read latest.json from the newest published release.
+      - name: Sign the updates and write latest.json
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          entry() {
+            [[ -f "release/$2.sig" ]] || npx tauri signer sign --app-version "$version" "release/$2" >&2
+            jq -n --arg target "$1" --rawfile signature "release/$2.sig" \
+              --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$2" \
+              '{($target): {$url, signature: ($signature | rtrimstr("\n"))}}'
+          }
+          # One entry per installer type and no generic fallback, so a DEB install is never given an AppImage.
+          entry windows-x86_64-nsis nudlr-windows-x64-setup.exe > platforms.json
+          entry darwin-aarch64-app nudlr-macos-universal.app.tar.gz >> platforms.json
+          entry darwin-x86_64-app nudlr-macos-universal.app.tar.gz >> platforms.json
+          entry linux-x86_64-deb nudlr-linux-x64.deb >> platforms.json
+          entry linux-x86_64-appimage nudlr-x86_64.AppImage >> platforms.json
+          jq -s --arg version "$version" '{$version, platforms: add}' platforms.json > release/latest.json
       - name: Create draft with SHA-256 checksums
         env:
           GH_TOKEN: ${{ github.token }}
         working-directory: release
         run: |
           set -euo pipefail
-          assets=(nudlr-windows-x64-setup.exe nudlr-macos-universal.dmg nudlr-linux-x64.deb nudlr-x86_64.AppImage)
+          assets=(nudlr-windows-x64-setup.exe nudlr-macos-universal.dmg nudlr-macos-universal.app.tar.gz nudlr-linux-x64.deb nudlr-x86_64.AppImage latest.json)
           sha256sum -- "${assets[@]}" > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "nudlr $GITHUB_REF_NAME" --generate-notes \

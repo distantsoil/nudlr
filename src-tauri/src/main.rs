@@ -16,6 +16,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_updater::{Update, UpdaterExt};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -50,6 +51,7 @@ struct Data {
     archive: Option<Arc<archive::Session>>,
     archive_ids: HashSet<String>,
     verified: Option<Drive>,
+    update: Option<Update>,
     log: String,
 }
 
@@ -706,7 +708,7 @@ async fn archive_save(
         &work.cancel,
         |received, total| {
             let _ = app.emit(
-                "archive-progress",
+                "transfer-progress",
                 serde_json::json!({"received":received, "total":total}),
             );
         },
@@ -716,9 +718,68 @@ async fn archive_save(
     Ok(Some(destination))
 }
 
+// Runs at startup, so it must not hold the activity slot and block the first click.
+#[tauri::command]
+async fn check_update(app: AppHandle, state: State<'_, App>) -> Response<Option<String>> {
+    let updater = app
+        .updater_builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|error| error.to_string())?;
+    let update = updater.check().await.map_err(|error| match error {
+        tauri_plugin_updater::Error::TargetsNotFound(_) => {
+            "A new version is out, but this copy cannot update itself. Download the installer from the release page.".into()
+        }
+        error => format!("Could not check for updates: {error}"),
+    })?;
+    let version = update.as_ref().map(|update| update.version.clone());
+    state.data.lock().unwrap().update = update;
+    Ok(version)
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle, state: State<'_, App>) -> Response<()> {
+    let work = state.begin().map_err(message)?;
+    let update = state.data.lock().unwrap().update.clone();
+    let update = update.ok_or("Check for updates first.")?;
+    let (mut received, mut percent) = (0, 0);
+    let download = update.download(
+        |chunk, total| {
+            received += chunk as u64;
+            if let Some(total) = total.filter(|total| *total > 0)
+                && received * 100 / total != percent
+            {
+                percent = received * 100 / total;
+                let _ = app.emit(
+                    "transfer-progress",
+                    serde_json::json!({"received":received, "total":total}),
+                );
+            }
+        },
+        || {},
+    );
+    let bytes = tokio::select! {
+        _ = work.cancel.cancelled() => return Err("Stopped.".into()),
+        result = download => result.map_err(|error| format!("Could not download the update: {error}"))?,
+    };
+    phase(
+        &app,
+        "Installing the update",
+        "nudlr will reopen when it is done.",
+    );
+    let _ = app.emit("update-installing", ());
+    // On Windows this exits the app and the installer reopens it.
+    tauri::async_runtime::spawn_blocking(move || update.install(bytes))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("Could not install the update: {error}"))?;
+    app.restart()
+}
+
 #[tauri::command]
 fn link(key: &str) -> Response<()> {
     let url = match key {
+        "nudlr-release" => "https://github.com/distantsoil/nudlr/releases/latest",
         "release" => "https://github.com/chenxiaolong/nudl/releases/tag/v1.4.0",
         "upstream" => "https://github.com/chenxiaolong/nudl",
         "upstream-license" => "https://github.com/chenxiaolong/nudl/blob/v1.4.0/LICENSE",
@@ -739,6 +800,7 @@ fn main() {
             if let Some(window) = app.get_webview_window("main") { let _ = window.unminimize(); let _ = window.set_focus(); }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let root = app.path().app_local_data_dir()?;
             fs::create_dir_all(&root)?;
@@ -762,7 +824,7 @@ fn main() {
                 let _ = window.emit("close-blocked", ());
             }
         })
-        .invoke_handler(tauri::generate_handler![state, engine, catalog, select, download, stop, drives, inspect_drive, export, verify_usb, eject, archive_connect, archive_disconnect, archive_search, archive_save, link])
+        .invoke_handler(tauri::generate_handler![state, engine, catalog, select, download, stop, drives, inspect_drive, export, verify_usb, eject, archive_connect, archive_disconnect, archive_search, archive_save, check_update, install_update, link])
         .run(tauri::generate_context!())
         .expect("could not start nudlr");
 }

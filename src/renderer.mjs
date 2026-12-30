@@ -19,11 +19,14 @@ const api = {
   archiveDisconnect: () => command('archive_disconnect'),
   archiveSearch: (filters, offset) => command('archive_search', { ...filters, offset }),
   archiveSave: (release) => command('archive_save', { package: release ?? null }),
+  checkUpdate: () => command('check_update'),
+  installUpdate: () => command('install_update'),
   link: (key) => command('link', { key }),
 };
 const $ = (id) => document.getElementById(id);
 const nav = [...document.querySelectorAll('[data-nav]')];
 let app, current, desiredDrive, saved = false, busy = false, canStop = false, log = '', archive;
+let update; // undefined until a check succeeds, null when up to date, otherwise the new version
 let selectors = { brand: '', region: '', software: '' };
 const formatSize = (bytes) => `${(Number(bytes) / 1e9).toLocaleString(undefined, { maximumFractionDigits: 1 })} GB`;
 const formatTransfer = (bytes) => bytes < 1e9
@@ -91,11 +94,12 @@ await listen('staging-progress', ({ payload: { onDisk, prepared, total, inactive
   const summary = ready ? `${formatTransfer(prepared)} of ${formatTransfer(total)} prepared (${progress.value}%). ${disk}` : disk;
   $('detail').textContent = inactive ? `${summary} No new file activity for at least 20 seconds. The downloader is still running.` : summary;
 });
-await listen('archive-progress', ({ payload: { received, total } }) => {
+await listen('transfer-progress', ({ payload: { received, total } }) => {
   if (!busy || $('stop').disabled) return;
   progress.value = Math.floor(100 * received / total);
   $('detail').textContent = `${formatTransfer(received)} of ${formatTransfer(total)} received`;
 });
+await listen('update-installing', () => { canStop = false; $('stop').hidden = true; });
 await listen('engine', ({ payload }) => { $('engineStatus').textContent = `Public source · nudl ${payload}`; });
 await listen('log', ({ payload }) => { log = payload; if ($('logContent')) $('logContent').textContent = log; });
 await listen('close-blocked', () => setError(canStop ? 'Stop the active download before closing nudlr.' : 'Wait for the current operation before closing nudlr.'));
@@ -391,9 +395,26 @@ function logs() {
     .append(Object.assign(element('pre', log || 'No downloader messages yet.', 'surface'), { id: 'logContent' }));
 }
 
+function showUpdate() {
+  $('aboutNav').textContent = update ? 'About · Update' : 'About';
+  if (!$('updateStatus')) return;
+  $('updateStatus').textContent = update ? `nudlr ${update} is available. You have ${app.version}.`
+    : update === null ? `You have the latest version, ${app.version}.` : `You have version ${app.version}.`;
+  $('installUpdate').hidden = !update;
+}
+async function checkUpdate() {
+  update ||= undefined; // A failed check must not leave "latest version" on screen.
+  try { update = await api.checkUpdate(); } finally { showUpdate(); }
+}
+
 function about() {
   const body = page('About nudlr', `Version ${app.version} · Desktop companion built for the nudl project.`, 'about');
   body.append(
+    surface(element('h2', 'Updates'),
+      Object.assign(element('p'), { id: 'updateStatus' }),
+      actions(Object.assign(button('Update and restart', () => work('Downloading the update', api.installUpdate, { stoppable: true })), { id: 'installUpdate' }),
+        button('Check for updates', () => work('Checking for updates', checkUpdate), true),
+        button('Release notes', () => openLink('nudlr-release'), true))),
     surface(element('h2', 'Original downloader: Andrew Gunnerson'),
       element('p', `Andrew (chenxiaolong) created nudl, the Navigation Update Downloader. nudlr uses nudl ${app.downloaderVersion} for public vehicle lookup, downloads, resume, and checksum verification.`),
       actions(button('Original nudl repository', () => openLink('upstream')), button('GPL-3.0-only license', () => openLink('upstream-license'), true))),
@@ -406,6 +427,7 @@ function about() {
         button('Donate with Stripe', () => openLink('stripe'), true))),
     element('p', 'Unofficial software. Not affiliated with Hyundai, Kia, or Genesis.', 'muted'),
   );
+  showUpdate();
 }
 
 const pages = { home, verify, tools, logs, about };
@@ -419,6 +441,7 @@ try {
   if (app.regions.includes(country)) selectors.region = country;
   home();
   if (app.startupWarning) setError(app.startupWarning);
+  checkUpdate().catch(() => {}); // Offline is fine at startup; the About page reports errors.
 } catch (error) {
   page('Could not open nudlr', 'Close and reopen the app to try again.'); setError(error.message);
 }

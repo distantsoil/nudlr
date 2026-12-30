@@ -12,6 +12,13 @@
       "capabilities": [{ "identifier": "main", "windows": ["main"], "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"] }]
     }
   },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/distantsoil/nudlr/releases/latest/download/latest.json"],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJCRTE4QjExMzNGQUIxQzEKUldUQnNmb3pFWXZodTRoTitHQWcxdjVCNnY0Qit2eExVZXpLQ1BuM1JNOCtiZ1JSS3Q3S0NsVnAK",
+      "requireSignedVersion": true
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",

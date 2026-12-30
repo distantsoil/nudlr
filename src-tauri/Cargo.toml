@@ -21,6 +21,7 @@ sha2 = "0.10"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["rustls-tls", "system-proxy"] }
 tempfile = "3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }

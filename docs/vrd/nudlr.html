@@ -515,10 +515,10 @@ steps:[
  v:desktop("owner",["Show the model, head-unit family and media together, with full software versions below.","Block downloads when no unique match is confirmed."],()=>
    `${nav("Select your vehicle","Brand & market")}${field("Search model","EV6")}${list([row("2022–24 EV6 · Gen5W · USB",badge("Selected","primary"),{lead:check(true),sub:`2022_EV6_USA · ${RELEASE}`}),row("2025 EV6 · ccNC · USB",badge("Different platform"),{lead:check(false)})],"Kia · US")}${btns(hot("Confirm 2022–24 EV6"))}`)},
 {ch:1,title:"Choose a suitable USB drive",main:"win",
- see:"If the drive is unsuitable, pick another one or save locally. nudlr does not format or erase media.",
- behind:[`${nudlVerify} requires exactly one <code>.ver</code> at the root. Reject conflicting files and recheck the same volume’s identity, filesystem and space immediately before writing.`, "On an SD or unknown-media match, stop the USB path and show the supported alternatives; do not relabel SD firmware as USB."],
- v:desktop("owner",["Check exFAT, free space and existing firmware files.","Offer a local folder or a different drive; do not erase files."],id=>
-   `${nav("Choose a destination","Vehicle confirmed")}${card(`${row(esc(DRIVES[id].replace("UPDATE_USB","OLD_USB")),badge("FAT32 · not suitable","warn"))}${note("This USB update needs an exFAT drive. No files have been changed.")}`)}${btns(hot("Choose another drive"),btn("Save to a folder instead","secondary"))}`)},
+ see:"An occupied or unsuitable USB volume can be formatted as exFAT. Sarah can leave it alone and choose another drive or save locally.",
+ behind:[`${nudlVerify} requires exactly one <code>.ver</code> at the root. Check identity and capacity before asking for permission to erase the selected volume, then re-identify the newly formatted exFAT volume before writing.`, "Keep SD and unknown-media releases on the local-folder path."],
+ v:desktop("owner",["Check exFAT and look for existing files.","Require explicit confirmation before erasing the volume."],id=>
+   `${nav("Choose a destination","Vehicle confirmed")}${card(`${row(esc(DRIVES[id].replace("UPDATE_USB","OLD_USB")),badge("FAT32","warn"))}${note("Formatting as exFAT erases all data on this USB volume.")}`)}${btns(hot("Format as exFAT"),btn("Leave drive alone","secondary"))}`)},
 {ch:1,title:"Confirm the replacement drive",main:"win",
  see:"Sarah selects a suitable exFAT drive. The exact size is not yet available from the public downloader.",
  v:desktop("owner",["Confirm the selected USB and stage the download locally first."],id=>
@@ -526,10 +526,10 @@ steps:[
 {ch:1,title:"Download to a local staging folder",main:"win",
  see:"nudlr stages locally; no USB files are written while the download runs.",
  behind:[`${nudlMain} prints the total and each file’s path, CRC32 and size before bulk transfer. The download can start immediately after the header; this is not a metadata-only preflight.`, `${nudlDownload} notes that the header total can be zero. Use a complete, valid per-file size list for the final output estimate; it does not establish wire bytes, temporary peak disk use or live progress. Stop on insufficient space and recheck before writing to USB.`, "Use one staging folder per exact release and source. If the subprocess exposes no live progress, show an activity state, not an invented percentage."],
- v:desktop("owner",["Stage to local disk before touching USB.","Show listed output size separately from live progress."],id=>
-   `${nav("Downloading stock firmware","USB selected")}${card(`${heading("Download in progress")}${row("Release",esc(RELEASE))}${row("Files listed","38.4 GB final size")}${row("USB destination",esc(DRIVES[id]))}${note("USB untouched · download percentage unavailable")}`)}${btns(hot("Stop download","secondary"))}`)},
+ v:desktop("owner",["Stage to local disk before touching USB.","Show prepared-file progress and an estimate when enough progress is measured."],id=>
+   `${nav("Downloading stock firmware","USB selected")}${card(`${heading("Download in progress")}${row("Release",esc(RELEASE))}${row("Files prepared","12.8 GB of 38.4 GB")}${row("USB destination",esc(DRIVES[id]))}${note("About 55 min left to prepare at the current pace.")}`)}${btns(hot("Stop download","secondary"))}`)},
 {ch:1,title:"Resume after an interruption",main:"win",
- see:"Sarah can resume the same stock release. If it’s no longer offered, nudlr asks her to confirm a new release.",
+ see:"nudlr retries transient failures and shows when it is retrying. If it stops, a short explanation helps Sarah resume or choose a release again.",
  behind:[`${nudlDownload} resumes from partial files in the same directory and can skip files that already exist. Keep the staging folder tied to the same exact selection; run a full offline verification before copying.`, "A cancel or failure is not success. Do not promise a byte offset or clean cancellation until the backend and OS behavior are verified."],
  v:desktop("owner",["Offer Resume for the exact saved release.","Never mix files across releases."],()=>
    `${nav("Download interrupted")}${card(`${heading("You can resume this download")}${swRow(RELEASE,"Kia EV6 · US","")}${note("Partial files are in your staging folder. The USB has not changed.")}`)}${btns(hot("Resume download"))}`)},
@@ -537,7 +537,7 @@ steps:[
  see:"After the staged files pass verification, Sarah confirms the USB and copies the stock layout to its root.",
  behind:[`${nudlVerify} checks file size and CRC32 against the manifest without network access. That checks file integrity, not OEM signatures or the car’s acceptance.`, "Preserve manifest-relative subdirectories. Refuse an overwrite or unrecognized volume; do not publish a failed copy as ready."],
  v:desktop("owner",["Check staged files and recheck the selected drive.","Copy the manifest and listed files without a wrapper folder."],id=>
-   `${nav("Ready to copy")}${card(`${row("Staged package",badge("Size + CRC32 match","ok"))}${row(esc(DRIVES[id]),badge("exFAT · space available","ok"))}${note("No existing files will be replaced.")}`)}${btns(hot("Copy to USB"))}`)},
+   `${nav("Ready to write to the USB")}${card(`${row("Staged package",badge("Size + CRC32 match","ok"))}${row(esc(DRIVES[id]),badge("exFAT · space available","ok"))}`)}${btns(hot("Begin"))}`)},
 {ch:1,title:"Verify the USB copy and eject",main:"win",
  see:"nudlr checks the files on the USB itself, then asks the operating system to eject the drive.",
  behind:["If verification fails, show the affected file and do not mark the USB ready. If eject fails, keep the USB connected. Only show “Safe to remove” after the OS confirms removal.", "After eject, point the owner to the manufacturer’s update instructions for the exact model. nudlr never installs to the car."],
@@ -573,8 +573,8 @@ overlaps:[
 decisions:[
   ["Public release","Stock firmware and verified USB","Uses public nudl without making a private archive a dependency."],
   ["Archive access","Opt-in, existing accounts only","The archive is separate and no provider is preset."],
-  ["Progress","Show activity until live counters exist","Listed output size is not bytes transferred or remaining."],
-  ["USB safety","Stage first; never format","Verify the copy and wait for the OS to confirm eject."]
+  ["Progress","Measure prepared files and estimate from recent progress","Track temporary files separately and show when the downloader retries."],
+  ["USB safety","Stage first and ask before formatting","Recheck the confirmed volume, verify the copy, and wait for OS eject."]
 ],
 later:["Consider individual archive files and resume separately from the verified stock USB flow."],
 questions:[

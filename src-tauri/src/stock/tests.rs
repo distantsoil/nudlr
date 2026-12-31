@@ -1,5 +1,34 @@
 use super::*;
 
+#[test]
+fn distinguishes_temporary_download_failures_from_unsafe_retries() {
+    let classify = |message: &str| download_issue(&anyhow::anyhow!("{message}"), false);
+    assert_eq!(
+        classify("HTTP request error: Network is unreachable (os error 101)"),
+        DownloadIssue::Offline
+    );
+    assert_eq!(
+        classify("error sending request: connection reset by peer"),
+        DownloadIssue::Connection
+    );
+    assert_eq!(
+        classify("HTTP status server error (503 Service Unavailable)"),
+        DownloadIssue::Connection
+    );
+    assert_eq!(
+        classify("HTTP status client error (404 Not Found)"),
+        DownloadIssue::Other
+    );
+    assert_eq!(classify("No space left on device"), DownloadIssue::Storage);
+    let changed = anyhow::anyhow!("Selected version is no longer available")
+        .context(DownloadIssue::ReleaseChanged);
+    assert_eq!(
+        download_issue(&changed, false),
+        DownloadIssue::ReleaseChanged
+    );
+    assert_eq!(download_issue(&changed, true), DownloadIssue::Stopped);
+}
+
 const NAME: &str = "EV6_DEMO.ver";
 const HEADER: &str = "+|26Q2|EV6.1|KM|EV6_DEMO|1|1\n";
 const FILE: &str = "EV6_DEMO\\payload|map.tar|1|-873187034|9|1\n";

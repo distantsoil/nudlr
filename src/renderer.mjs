@@ -1,7 +1,7 @@
 const { core: { invoke }, event: { listen } } = window.__TAURI__;
 const command = async (name, args) => {
   try { return await invoke(name, args); }
-  catch (error) { throw new Error(typeof error === 'string' ? error : error.message); }
+  catch (error) { throw new Error(typeof error === 'string' ? error : error?.message, { cause: error }); }
 };
 const api = {
   state: () => command('state'),
@@ -12,7 +12,7 @@ const api = {
   stop: () => command('stop'),
   drives: () => command('drives'),
   inspectDrive: (id) => command('inspect_drive', { id }),
-  export: (id, overwrite) => command('export', { id: id ?? null, overwrite }),
+  export: (id, format) => command('export', { id: id ?? null, overwrite: false, format }),
   verifyUsb: (id) => command('verify_usb', { id }),
   eject: () => command('eject'),
   archiveConnect: (host, token) => command('archive_connect', { host, token }),
@@ -27,7 +27,7 @@ const $ = (id) => document.getElementById(id);
 const nav = [...document.querySelectorAll('[data-nav]')];
 let app, current, desiredDrive, saved = false, busy = false, canStop = false, log = '', archive;
 let update; // undefined until a check succeeds, null when up to date, otherwise the new version
-let selectors = { brand: '', region: '', software: '' };
+let selectors = { brand: '', region: '', query: '' };
 const formatSize = (bytes) => `${(Number(bytes) / 1e9).toLocaleString(undefined, { maximumFractionDigits: 1 })} GB`;
 const formatTransfer = (bytes) => bytes < 1e9
   ? `${(bytes / 1e6).toLocaleString(undefined, { maximumFractionDigits: 1 })} MB`
@@ -74,16 +74,30 @@ function page(title, intro, section = 'home', step = -1) {
 }
 
 const progress = $('progress');
+let progressSamples = [];
 await listen('phase', ({ payload: { message, detail } }) => {
   if (!busy || $('stop').disabled) return;
   $('phase').textContent = message;
   $('detail').textContent = detail;
   progress.removeAttribute('value');
   progress.setAttribute('aria-label', message);
+  progressSamples = [];
+  $('activity').classList.remove('warning');
 });
+
+await listen('stock-retry', ({ payload: { attempt, delay, issue } }) => {
+  if (!busy || $('stop').disabled) return;
+  progressSamples = [];
+  $('activity').classList.add('warning');
+  $('phase').textContent = issue === 'offline' ? 'Connection lost' : 'Download connection interrupted';
+  $('detail').textContent = `Retrying in ${delay} seconds (attempt ${attempt}). Any downloaded files will be reused.`;
+  progress.removeAttribute('value');
+  progress.setAttribute('aria-label', 'Waiting to retry');
+});
+
 await listen('staging-progress', ({ payload: { onDisk, prepared, total, inactive } }) => {
   if (!busy || $('stop').disabled || $('phase').textContent !== 'Downloading stock firmware') return;
-  const ready = total && prepared > 0;
+  const ready = total > 0;
   const disk = onDisk > 0 ? `${formatTransfer(onDisk)} on disk, including temporary files.` : 'Waiting for the first files.';
   if (ready) {
     progress.value = Math.floor(100 * Math.min(prepared / total, 1));
@@ -92,7 +106,20 @@ await listen('staging-progress', ({ payload: { onDisk, prepared, total, inactive
     progress.removeAttribute('value');
   }
   const summary = ready ? `${formatTransfer(prepared)} of ${formatTransfer(total)} prepared (${progress.value}%). ${disk}` : disk;
-  $('detail').textContent = inactive ? `${summary} No new file activity for at least 20 seconds. The downloader is still running.` : summary;
+  if (inactive) {
+    progressSamples = [];
+    $('detail').textContent = `${summary} Waiting for more file activity. The downloader is still running.`;
+    return;
+  }
+  const now = performance.now();
+  progressSamples = progressSamples.filter((sample) => now - sample.time <= 60_000 && sample.prepared <= prepared);
+  const first = progressSamples[0];
+  progressSamples.push({ time: now, prepared });
+  const elapsed = first ? (now - first.time) / 1000 : 0;
+  const advanced = first ? prepared - first.prepared : 0;
+  const minutes = ready && elapsed >= 10 && advanced > 0 && total > prepared
+    ? Math.ceil((total - prepared) * elapsed / advanced / 60) : 0;
+  $('detail').textContent = minutes ? `${summary} About ${minutes} min left to prepare at the current pace.` : summary;
 });
 await listen('transfer-progress', ({ payload: { received, total } }) => {
   if (!busy || $('stop').disabled) return;
@@ -100,7 +127,6 @@ await listen('transfer-progress', ({ payload: { received, total } }) => {
   $('detail').textContent = `${formatTransfer(received)} of ${formatTransfer(total)} received`;
 });
 await listen('update-installing', () => { canStop = false; $('stop').hidden = true; });
-await listen('engine', ({ payload }) => { $('engineStatus').textContent = `Public source · nudl ${payload}`; });
 await listen('log', ({ payload }) => { log = payload; if ($('logContent')) $('logContent').textContent = log; });
 await listen('close-blocked', () => setError(canStop ? 'Stop the active download before closing nudlr.' : 'Wait for the current operation before closing nudlr.'));
 $('stop').onclick = async () => {
@@ -115,11 +141,13 @@ async function work(label, action, { stoppable = false, onError } = {}) {
   $('content').inert = true; nav.forEach((node) => { node.disabled = true; });
   setError('');
   $('phase').textContent = label; $('detail').textContent = '';
+  progressSamples = [];
+  $('activity').classList.remove('warning');
   progress.removeAttribute('value');
   progress.setAttribute('aria-label', label);
   $('activity').hidden = false; $('stop').hidden = !stoppable; $('stop').disabled = false;
   try { await action(); }
-  catch (error) { onError?.(); setError(error.message); }
+  catch (error) { if (onError?.(error) !== true) setError(error.message); }
   finally {
     busy = false; canStop = false;
     $('activity').hidden = true;
@@ -129,7 +157,7 @@ async function work(label, action, { stoppable = false, onError } = {}) {
 
 function home() {
   const body = page('Prepare a stock update USB', 'Match your Hyundai, Kia, or Genesis to a public firmware release. No account or terminal needed.');
-  body.append(surface(element('h2', 'Public stock firmware'), element('p', 'nudlr uses the upstream downloader, checks the files, and prepares your USB without formatting it.')),
+  body.append(surface(element('h2', 'Public stock firmware'), element('p', 'nudlr downloads and verifies the stock release, then helps you prepare the USB.')),
     actions(button('Find my car', vehicle)));
   if (app?.job) {
     const job = app.job;
@@ -142,6 +170,7 @@ function home() {
 }
 
 const markets = new Intl.DisplayNames(undefined, { type: 'region' });
+const marketName = (code) => code === 'EU' ? 'Europe (EU)' : code === 'ME' ? 'Middle East (ME)' : code === 'RU' ? 'Russia & CIS (RU)' : `${markets.of(code)} (${code})`;
 function select(label, options, value) {
   const node = element('select');
   node.setAttribute('aria-label', label);
@@ -152,35 +181,50 @@ function select(label, options, value) {
 function field(label, control) { const node = element('label', label); node.append(control); return node; }
 
 function vehicle() {
-  const body = page('Identify your car', 'Choose the market where the car was originally sold. Check the installed Software Version under your car’s system information.', 'home', 0);
+  const body = page('Identify your car', 'Choose the brand and the market where the car was originally sold.', 'home', 0);
   const form = element('form');
   const brand = select('Brand', [['', 'Choose a brand'], ['hyundai', 'Hyundai'], ['kia', 'Kia'], ['genesis', 'Genesis']], selectors.brand);
-  const region = select('Original market', [['', 'Choose a market'], ...app.regions.map((code) => [code, code === 'EU' ? 'Europe (EU)' : code === 'ME' ? 'Middle East (ME)' : code === 'RU' ? 'Russia & CIS (RU)' : `${markets.of(code)} (${code})`])], selectors.region);
+  const region = select('Original market', [['', 'Choose a market'], ...app.regions.map((code) => [code, marketName(code)])], selectors.region);
   brand.required = region.required = true;
-  const software = element('input'); software.maxLength = 200; software.value = selectors.software; software.placeholder = 'Optional · use as a matching aid';
+  const search = element('input'); search.type = 'search'; search.maxLength = 200; search.value = selectors.query; search.placeholder = 'e.g. EV6';
+  const hint = element('p', 'Enter a model name or the start of the Software Version shown in your car’s system information.', 'field-hint');
+  hint.id = 'vehicleSearchHint'; search.setAttribute('aria-describedby', hint.id);
   const submit = element('button', 'Find matching vehicles');
-  form.append(group('fields', field('Brand', brand), field('Original market', region)), field('Installed Software Version', software), actions(submit, button('Back', home, true)));
+  form.append(group('fields', field('Brand', brand), field('Original market', region)), field('Model name or Software Version (optional)', search), hint, actions(submit, button('Back', home, true)));
   form.onsubmit = (event) => {
-    event.preventDefault(); selectors = { brand: brand.value, region: region.value, software: software.value.trim() };
-    work('Loading the public vehicle catalog', async () => showCatalog(await api.catalog(selectors.brand, selectors.region)), { stoppable: true });
+    event.preventDefault(); selectors = { brand: brand.value, region: region.value, query: search.value.trim() };
+    work('Loading the public vehicle catalog', async () => showCatalog(await api.catalog(selectors.brand, selectors.region)), { stoppable: true })
+      .then(() => $('catalogSearch')?.focus());
   };
   body.append(form);
 }
 
-function option(groupName, value, title, subtitle) {
+function option(groupName, value, title, tags, ...details) {
   const label = element('label', undefined, 'option');
   const input = element('input'); input.type = 'radio'; input.name = groupName; input.value = value;
-  const words = element('span'); words.append(element('strong', title), element('small', subtitle));
+  const heading = element('span', undefined, 'option-heading');
+  heading.append(element('strong', title), ...tags.map((tag) => element('small', tag, 'option-tag')));
+  const words = element('span'); words.append(heading, ...details);
   label.append(input, words);
   return label;
 }
 
+function headUnitFamily(platform) {
+  const code = platform.trim();
+  switch (code.toUpperCase()) {
+    case 'GEN5_WIDE': return 'Gen5W';
+    case 'CCNC': return 'ccNC';
+    default: return code;
+  }
+}
+
 function showCatalog(cars) {
-  const body = page('Confirm the exact vehicle', 'Check the model, original market, and software family. Similar names can refer to different head units.', 'home', 0);
-  if (selectors.software) body.append(surface(details([['Installed software', selectors.software], ['Original market', selectors.region]])));
-  const search = element('input'); search.type = 'search'; search.placeholder = 'Model name, model code, or software prefix'; search.setAttribute('aria-label', 'Filter vehicles');
+  const body = page('Confirm the exact vehicle', `Showing releases for ${marketName(selectors.region)}. Compare the model, head-unit family, and software version with your car.`, 'home', 0);
+  const search = element('input'); search.id = 'catalogSearch'; search.type = 'search'; search.maxLength = 200; search.value = selectors.query;
+  search.placeholder = 'Model name, model code, head unit, or software prefix';
   const matches = group('options'); matches.setAttribute('role', 'group'); matches.setAttribute('aria-label', 'Matching vehicles');
-  const note = element('p', '', 'muted'); note.setAttribute('aria-live', 'polite');
+  const note = element('p', '', 'field-hint'); note.setAttribute('role', 'status');
+  const clear = button('Show all vehicles', () => { search.value = ''; filter(); search.focus(); }, true);
   const check = element('input'); check.type = 'checkbox';
   const checkLabel = element('label', undefined, 'confirm'); checkLabel.replaceChildren(check, 'I checked the model, market, and software family.');
   const next = button('Confirm selected release', () => work('Confirming your selection', async () => {
@@ -189,19 +233,33 @@ function showCatalog(cars) {
     chooseDestination(selection.ready);
   }));
   const update = () => { next.disabled = !check.checked || !matches.querySelector(':checked'); };
+  const visibleCars = cars.flatMap((car, index) => car.selected === car.versions[0]
+    ? [{ car, index, family: headUnitFamily(car.platform) }] : []);
   function filter() {
-    const query = search.value.trim().toLowerCase();
-    const results = cars.flatMap((car, index) => car.selected === car.versions[0] &&
-      [car.name, car.id, car.platform, ...car.versions].some((s) => s.toLowerCase().includes(query))
-      ? [option('car', index, car.name, `${car.id} · ${car.versions.join(' / ')} · ${car.media === 'USB' ? 'USB' : car.media === 'SD' ? 'SD' : 'Media not confirmed'}`)] : []);
-    matches.replaceChildren(...results);
+    selectors.query = search.value.trim();
+    const query = selectors.query.toLowerCase();
+    const byName = [], byDetails = [];
+    for (const entry of visibleCars) {
+      const { car, family } = entry;
+      if (car.name.toLowerCase().includes(query)) byName.push(entry);
+      else if ([car.id, car.platform, family, ...car.versions].some((value) => value.toLowerCase().includes(query))) byDetails.push(entry);
+    }
+    const results = [...byName, ...byDetails];
+    matches.replaceChildren(...results.map(({ car, index, family }) => {
+      const media = car.media === 'USB' ? 'USB' : car.media === 'SD' ? 'SD card' : 'Media not confirmed';
+      return option('car', index, car.name, [family || 'Head unit unknown', media],
+        element('small', car.id), ...car.versions.map((version) => element('code', version, 'option-version')));
+    }));
     matches.hidden = !results.length;
-    note.textContent = results.length ? `${results.length} matching ${results.length === 1 ? 'release' : 'releases'}` : 'No results. Try a different name, or go back and check the market.';
+    clear.hidden = !query || results.length > 0;
+    checkLabel.hidden = !results.length;
+    note.textContent = results.length ? `${results.length} matching ${results.length === 1 ? 'release' : 'releases'}`
+      : query ? 'No matches. Try a shorter model name or software prefix.' : 'No releases found. Check the brand and original market.';
     check.checked = false; update();
   }
   search.oninput = filter; matches.onchange = () => { check.checked = false; update(); }; check.onchange = update;
-  body.append(search, matches, note, checkLabel, actions(next, button('Change brand or market', vehicle, true)));
-  filter(); search.focus();
+  body.append(field('Filter vehicles', search), note, clear, matches, checkLabel, actions(next, button('Change brand or market', vehicle, true)));
+  filter();
 }
 
 function destinationPicker(verify, accept, reset = () => {}) {
@@ -214,7 +272,8 @@ function destinationPicker(verify, accept, reset = () => {}) {
     reset();
     list.replaceChildren(); list.hidden = true; select.disabled = true;
     const devices = await api.drives();
-    list.replaceChildren(...devices.map((d) => option('drive', d.id, d.label, `${d.root} · ${d.fs} · ${formatSize(d.available)} free`)));
+    list.replaceChildren(...devices.map((d) => option('drive', d.id, d.label, [],
+      element('small', `${d.root} · ${d.fs} · ${formatSize(d.available)} free`))));
     list.hidden = !devices.length;
     summary.textContent = devices.length ? 'Choose the drive by name and location.' : 'No mounted USB drive found. Connect one and look again.';
   });
@@ -223,31 +282,33 @@ function destinationPicker(verify, accept, reset = () => {}) {
 
 function chooseDestination(ready = false) {
   desiredDrive = undefined;
-  const body = page(ready ? 'Save the verified release' : 'Choose a destination', ready ? 'Copy the staged package to a USB drive or an empty folder.' : 'Files download to your computer first. Nothing is written to USB until you confirm the copy.', 'home', ready ? 2 : 1);
+  const body = page(ready ? 'Save the verified release' : 'Choose a destination', ready ? 'Write the verified release to a USB drive or save it to an empty folder.' : 'The download is saved to your computer first. Choose where to put the verified files.', 'home', ready ? 2 : 1);
   body.append(surface(details([['Vehicle', current.name], ['Release', current.selected], ['Market', current.region]])));
   if (current.media === 'USB') {
-    const warning = group('surface');
+    const warning = group('notice warning drive-warning');
     warning.hidden = true;
     const picker = destinationPicker(false, (id) => work('Checking the selected USB drive', async () => {
       warning.hidden = true;
-      const { drive, occupied } = await api.inspectDrive(id);
-      if (!occupied) {
+      const { drive, occupied, canFormat } = await api.inspectDrive(id);
+      if (!occupied && drive.fs === 'exfat') {
         desiredDrive = drive;
         confirmDestination(ready);
         return;
       }
-      const overwrite = button('Overwrite the USB', () => {
-        desiredDrive = { ...drive, overwrite: true };
+      const format = button('Format as exFAT', () => {
+        desiredDrive = { ...drive, format: true };
         confirmDestination(ready);
       });
-      overwrite.className = 'danger';
+      format.className = 'danger';
       warning.replaceChildren(
-        element('h2', `Files already on ${drive.label} (${drive.root})`),
-        element('p', 'Overwriting permanently deletes the existing files on this drive. Back up anything you want to keep, or choose another destination.'),
-        actions(overwrite),
+        element('h2', occupied ? `Files found on ${drive.label}` : `${drive.label} needs exFAT`),
+        element('p', canFormat
+          ? 'Formatting erases all data on this USB volume. Back up anything you want to keep. nudlr will ask again before erasing it.'
+          : 'Choose another USB, save to a folder, or prepare this USB with your operating system.'),
+        actions(...(canFormat ? [format] : []), button('Leave drive alone', () => chooseDestination(ready), true)),
       );
       warning.hidden = false;
-      overwrite.scrollIntoView({ block: 'nearest' });
+      warning.scrollIntoView({ block: 'nearest' });
     }), () => { warning.hidden = true; });
     body.append(picker.node, warning);
     requestAnimationFrame(() => { if (picker.node.isConnected) picker.refresh(); });
@@ -259,33 +320,64 @@ function chooseDestination(ready = false) {
 }
 
 function confirmDestination(ready) {
-  const overwrite = desiredDrive?.overwrite;
+  const format = desiredDrive?.format;
   const intro = ready
-    ? overwrite ? 'nudlr will ask again before permanently deleting files on the selected USB.' : 'nudlr checks the same drive again and will not replace existing files.'
-    : overwrite ? 'The USB stays untouched until the download is verified and you confirm the overwrite.' : 'The downloader lists file sizes at the start. Free space is checked again before the USB copy.';
-  const body = page(ready ? 'Confirm the copy' : 'Ready to download', intro, 'home', ready ? 2 : 1);
-  const next = button(ready ? overwrite ? 'Overwrite the USB' : 'Copy to USB' : 'Start download', ready ? copy : () => startDownload());
-  if (ready && overwrite) next.className = 'danger';
+    ? format ? 'nudlr will ask before formatting the USB as exFAT.' : 'nudlr will check the USB again before writing the release.'
+    : format ? 'The USB stays untouched until the download is verified and you confirm formatting.' : 'The downloader lists file sizes at the start. Free space is checked again before the USB copy.';
+  const body = page(ready ? 'Ready to write to the USB' : 'Ready to download', intro, 'home', ready ? 2 : 1);
+  if (ready && format) body.append(element('p', 'Formatting erases all data on the selected USB volume.', 'notice warning'));
   body.append(surface(details([['Vehicle', current.name], ['Release', current.selected], ['Destination', desiredDrive ? `${desiredDrive.label} · ${desiredDrive.root}` : 'Local staging folder']])),
-    actions(next, button('Change destination', () => chooseDestination(ready), true)));
+    actions(button(ready ? 'Begin' : 'Start download', ready ? copy : () => startDownload()), button('Change destination', () => chooseDestination(ready), true)));
 }
 
 function startDownload(fresh = false) {
-  page('Download stock firmware', 'The download can take a while. The USB is not being changed.', 'home', 2)
+  page('Download in progress', 'nudlr saves the release to your computer first. You can leave this window open while it downloads.', 'home', 2)
     .append(surface(details([['Vehicle', current.name], ['Release', current.selected]])));
   return work('Starting download', async () => {
     app.job = await api.download(fresh, saved);
     if (desiredDrive) confirmDestination(true); else chooseDestination(true);
-  }, { stoppable: true, onError: () => {
-    const body = page('Download did not finish', 'nudlr keeps the staging files. Resume this release or start a fresh copy if verification failed.', 'home', 2);
-    body.append(surface(details([['Vehicle', current.name], ['Release', current.selected]])), actions(button('Resume download', () => startDownload()), button('Start a fresh copy', () => startDownload(true), true), button('Choose another vehicle', vehicle, true)));
+  }, { stoppable: true, onError: (error) => {
+    const failure = error.cause;
+    if (failure && Object.hasOwn(failure, 'job')) app.job = failure.job;
+    downloadInterrupted(failure?.issue);
+    return true;
   } });
+}
+
+function downloadInterrupted(issue) {
+  const offline = issue === 'offline' || (issue === 'connection' && !navigator.onLine);
+  const reasons = {
+    connection: 'The download service could not be reached after retrying. Check your connection and try again.',
+    stopped: 'The download was stopped. You can pick up where it left off.',
+    releaseChanged: 'The selected release is no longer an exact match in the public catalog. Choose a release again.',
+    storage: 'There isn’t enough free space on this computer for the firmware. Free up space before trying again.',
+    verification: 'The saved files could not be verified. Start a fresh download to continue.',
+  };
+  const reason = offline ? 'Your computer appears to be offline. Reconnect to the internet, then try again.'
+    : reasons[issue] ?? 'The firmware download could not finish. You can retry or choose a release again.';
+  const body = page('Download interrupted', '', 'home', 2);
+  const warning = element('p', reason, 'notice warning');
+  warning.setAttribute('role', 'status');
+  const choices = [];
+  if (issue !== 'releaseChanged') {
+    const staged = app.job?.ready === false ? app.job.car : null;
+    const canResume = issue !== 'verification' && staged
+      && ['brand', 'region', 'id', 'selected', 'fingerprint'].every((key) => staged[key] === current[key]);
+    const label = issue === 'verification' ? 'Start a fresh download' : canResume ? 'Resume download' : 'Try again';
+    choices.push(button(label, () => startDownload(issue === 'verification')));
+  }
+  choices.push(button('Choose another vehicle', vehicle, choices.length > 0));
+  body.append(warning, surface(details([['Vehicle', current.name], ['Release', current.selected]])), actions(...choices));
 }
 
 function copy() {
   return work('Preparing to copy the verified release', async () => {
-    const result = await api.export(desiredDrive?.id, desiredDrive?.overwrite === true);
-    if (!result) return;
+    const format = desiredDrive?.format === true;
+    const result = await api.export(desiredDrive?.id, format);
+    if (!result) {
+      if (format) chooseDestination(true);
+      return;
+    }
     if (result.usb) verified(result.destination, result.brand);
     else page('Stock files saved', 'The copied files passed the size and CRC32 checks.', 'home', 3)
       .append(surface(details([['Folder', result.destination], ['Release', current.selected]])), actions(button('Finish', home)));
@@ -401,30 +493,42 @@ function showUpdate() {
   $('updateStatus').textContent = update ? `nudlr ${update} is available. You have ${app.version}.`
     : update === null ? `You have the latest version, ${app.version}.` : `You have version ${app.version}.`;
   $('installUpdate').hidden = !update;
+  $('checkUpdate').classList.toggle('secondary', Boolean(update));
 }
 async function checkUpdate() {
   update ||= undefined; // A failed check must not leave "latest version" on screen.
   try { update = await api.checkUpdate(); } finally { showUpdate(); }
 }
 
+function brandButton(label, key, mark) {
+  const control = button(label, () => openLink(key), true);
+  control.classList.add('brand-button', `brand-button-${mark}`);
+  const icon = element('span', undefined, 'button-mark');
+  icon.setAttribute('aria-hidden', 'true');
+  control.prepend(icon);
+  return control;
+}
+
 function about() {
-  const body = page('About nudlr', `Version ${app.version} · Desktop companion built for the nudl project.`, 'about');
+  const body = page('About nudlr', `Version ${app.version} · Desktop companion for the nudl project.`, 'about');
+  const desktop = surface(element('h2', 'Mark Crowle-Groves'),
+    element('p', 'Desktop app developer · distantsoil', 'muted'),
+    actions(brandButton('View on GitHub', 'nudlr-repo', 'github'), brandButton('Support on Ko-fi', 'kofi', 'kofi')),
+    actions(button('GitHub Sponsors', () => openLink('github-sponsors'), true),
+      button('Donate with Stripe', () => openLink('stripe'), true)));
+  const updates = surface(element('h2', 'Updates'),
+    Object.assign(element('p', '', 'muted'), { id: 'updateStatus', role: 'status' }),
+    actions(Object.assign(button('Update and restart', () => work('Downloading the update', api.installUpdate, { stoppable: true })), { id: 'installUpdate' }),
+      Object.assign(button('Check for updates', () => work('Checking for updates', checkUpdate)), { id: 'checkUpdate' }),
+      button('Release notes', () => openLink('nudlr-release'), true)));
+  const upstream = surface(element('h2', 'nudl tool source'),
+    element('p', `This tool is based on nudl, created by Andrew Gunnerson. nudlr uses nudl ${app.downloaderVersion} for public vehicle lookup, downloads, resume, and checksum verification.`),
+    actions(button('nudl on GitHub', () => openLink('upstream'), true), button('GPL-3.0-only license', () => openLink('upstream-license'), true)));
+  const archive = surface(element('h2', 'Private firmware archive'),
+    element('p', 'The private archive is independent of the nudl project. Existing account holders can connect under Source & tools.'));
   body.append(
-    surface(element('h2', 'Updates'),
-      Object.assign(element('p'), { id: 'updateStatus' }),
-      actions(Object.assign(button('Update and restart', () => work('Downloading the update', api.installUpdate, { stoppable: true })), { id: 'installUpdate' }),
-        button('Check for updates', () => work('Checking for updates', checkUpdate), true),
-        button('Release notes', () => openLink('nudlr-release'), true))),
-    surface(element('h2', 'Original downloader: Andrew Gunnerson'),
-      element('p', `Andrew (chenxiaolong) created nudl, the Navigation Update Downloader. nudlr uses nudl ${app.downloaderVersion} for public vehicle lookup, downloads, resume, and checksum verification.`),
-      actions(button('Original nudl repository', () => openLink('upstream')), button('GPL-3.0-only license', () => openLink('upstream-license'), true))),
-    surface(element('h2', 'Private firmware archive'),
-      element('p', 'The private archive is independent of the nudl project. Existing account holders can connect under Source & tools.')),
-    surface(element('h2', 'Desktop app: Mark Crowle-Groves'),
-      element('p', 'Mark (distantsoil) built nudlr for the nudl project so owners can prepare stock update media without using a terminal.'),
-      actions(button('Sponsor on GitHub', () => openLink('github-sponsors'), true),
-        button('Support on Ko-fi', () => openLink('kofi'), true),
-        button('Donate with Stripe', () => openLink('stripe'), true))),
+    group('about-grid', desktop, updates),
+    group('about-grid', upstream, archive),
     element('p', 'Unofficial software. Not affiliated with Hyundai, Kia, or Genesis.', 'muted'),
   );
   showUpdate();
@@ -432,8 +536,10 @@ function about() {
 
 const pages = { home, verify, tools, logs, about };
 for (const node of nav) node.onclick = () => { if (!busy) pages[node.dataset.nav](); };
+$('wiki').onclick = () => openLink('wiki');
 try {
   app = await api.state();
+  $('appVersion').textContent = `Version ${app.version}`;
   log = app.logText;
   // WebKitGTK reports "C" under LANG=C.UTF-8, which Intl.Locale rejects; keep the default region.
   let country;

@@ -20,7 +20,7 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use stock::{Car, Manifest, REGIONS, VERSION, command, run};
+use stock::{Car, DownloadIssue, Manifest, REGIONS, VERSION, command, run};
 use usb::Drive;
 
 type Response<T> = Result<T, String>;
@@ -98,7 +98,6 @@ impl App {
         phase(handle, "Checking the downloader", VERSION);
         let path = stock::engine(&self.root, self.runtime.path(), token).await?;
         self.data.lock().unwrap().exe = Some(path.clone());
-        let _ = handle.emit("engine", VERSION);
         Ok(path)
     }
     async fn list(
@@ -221,22 +220,57 @@ async fn fetch_stock(
             data.job.clone(),
         )
     };
-    phase(app, "Confirming the exact release", "");
-    stock::exact_release(
-        &state.list(app, &car.brand, &car.region, cancel).await?,
-        &car,
-    )?;
     let resumable = previous.filter(|job| job.car == car && !fresh);
-    let new_stage = resumable.is_none();
-    let mut job = Job {
+    let job = Job {
         car,
         stage: resumable.map_or_else(Uuid::new_v4, |job| job.stage),
         ready: false,
     };
-    let folder = state.staged(&job);
+    let mut delays = [5, 15, 30].into_iter().enumerate();
+    loop {
+        let error = match fetch_stock_attempt(state, app, &job, cancel).await {
+            Ok(job) => return Ok(job),
+            Err(error) => error,
+        };
+        let issue = stock::download_issue(&error, cancel.is_cancelled());
+        if !matches!(issue, DownloadIssue::Connection | DownloadIssue::Offline) {
+            return Err(error);
+        }
+        let Some((attempt, delay)) = delays.next() else {
+            return Err(error.context(issue));
+        };
+        state.note(
+            app,
+            &format!("Stock download retry {}: {error:#}", attempt + 1),
+        );
+        let _ = app.emit(
+            "stock-retry",
+            serde_json::json!({
+                "attempt": attempt + 1, "delay": delay, "issue": issue,
+            }),
+        );
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(DownloadIssue::Stopped.into()),
+            _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
+        }
+    }
+}
+
+async fn fetch_stock_attempt(
+    state: &App,
+    app: &AppHandle,
+    job: &Job,
+    cancel: &CancellationToken,
+) -> Result<Job> {
+    let car = &job.car;
+    phase(app, "Confirming the exact release", "");
+    let catalog = state.list(app, &car.brand, &car.region, cancel).await?;
+    stock::exact_release(&catalog, car).context(DownloadIssue::ReleaseChanged)?;
+    let folder = state.staged(job);
     fs::create_dir_all(&folder)?;
     state.save(job.clone())?;
-    let free = u128::from(fs2::available_space(&folder)?);
+    let staging_capacity = stock::staging_capacity(&folder)?;
     let tool = state.tool(app, cancel).await?;
     phase(
         app,
@@ -246,7 +280,6 @@ async fn fetch_stock(
     let transfer = cancel.child_token();
     let mut insufficient = false;
     let files = Mutex::new(stock::FileList::default());
-    let car = &job.car;
     let mut cmd = command(tool);
     cmd.args([
         "download",
@@ -269,8 +302,7 @@ async fn fetch_stock(
             &transfer,
             |line| {
                 if let Some(bytes) = files.lock().unwrap().line(line)
-                    && new_stage
-                    && bytes > free
+                    && bytes > staging_capacity
                 {
                     insufficient = true;
                     transfer.cancel();
@@ -303,24 +335,34 @@ async fn fetch_stock(
         }
     };
     let files = files.into_inner().unwrap();
-    ensure!(
-        !insufficient,
-        "The stock files need more space than is available on your staging disk. Free up space and retry."
-    );
+    if insufficient {
+        return Err(DownloadIssue::Storage.into());
+    }
     result?;
     phase(app, "Checking the downloaded files", "");
-    let manifest = state.verify(app, &folder, Some(car), cancel).await?;
-    ensure!(
-        manifest.files.len() == files.files.len()
-            && manifest
-                .files
-                .iter()
-                .all(|entry| files.files.get(&entry.path) == Some(&(entry.size, entry.crc))),
-        "The downloaded manifest does not match the file list reported by nudl. Start fresh to retry."
-    );
+    let manifest = state
+        .verify(app, &folder, Some(car), cancel)
+        .await
+        .context(DownloadIssue::Verification)?;
+    if manifest.files.len() != files.files.len()
+        || manifest
+            .files
+            .iter()
+            .any(|entry| files.files.get(&entry.path) != Some(&(entry.size, entry.crc)))
+    {
+        return Err(anyhow::anyhow!("The manifest and nudl file list differ")
+            .context(DownloadIssue::Verification));
+    }
+    let mut job = job.clone();
     job.ready = true;
     state.save(job.clone())?;
     Ok(job)
+}
+
+#[derive(Serialize)]
+struct DownloadFailure {
+    issue: DownloadIssue,
+    job: Option<Job>,
 }
 
 #[tauri::command]
@@ -329,11 +371,18 @@ async fn download(
     state: State<'_, App>,
     fresh: bool,
     resume: bool,
-) -> Response<Job> {
-    let work = state.begin().map_err(message)?;
+) -> Result<Job, DownloadFailure> {
+    let failure = |error: anyhow::Error, stopped| {
+        state.note(&app, &format!("Stock download: {error:#}"));
+        DownloadFailure {
+            issue: stock::download_issue(&error, stopped),
+            job: state.data.lock().unwrap().job.clone(),
+        }
+    };
+    let work = state.begin().map_err(|error| failure(error, false))?;
     fetch_stock(&state, &app, fresh, resume, &work.cancel)
         .await
-        .map_err(message)
+        .map_err(|error| failure(error, work.cancel.is_cancelled()))
 }
 
 #[tauri::command]
@@ -353,11 +402,9 @@ async fn drives(state: State<'_, App>) -> Response<Vec<Drive>> {
 async fn inspect_drive(state: State<'_, App>, id: String) -> Response<serde_json::Value> {
     let _work = state.begin().map_err(message)?;
     let drive = usb::selected(&id).await.map_err(message)?;
-    if drive.fs != "exfat" {
-        return Err("Choose an exFAT USB drive. nudlr will not format this drive.".into());
-    }
     let occupied = stock::has_contents(&drive.root, true).map_err(message)?;
-    Ok(serde_json::json!({"drive":drive,"occupied":occupied}))
+    let can_format = drive.can_format();
+    Ok(serde_json::json!({"drive":drive,"occupied":occupied,"canFormat":can_format}))
 }
 
 async fn pick(app: &AppHandle) -> Result<Option<PathBuf>> {
@@ -405,17 +452,40 @@ async fn confirm_overwrite(app: &AppHandle, drive: &Drive) -> Result<bool> {
     .await?)
 }
 
+async fn confirm_format(app: &AppHandle, drive: &Drive) -> Result<bool> {
+    let app = app.clone();
+    let warning = format!(
+        "Formatting {} ({}) as exFAT will permanently erase all data on this USB volume. Back up anything you want to keep.",
+        drive.label,
+        drive.root.display()
+    );
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .message(warning)
+            .title("Erase and format the USB?")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Erase and format".into(),
+                "Leave drive alone".into(),
+            ))
+            .blocking_show()
+    })
+    .await?)
+}
+
 async fn export_stock(
     app: &AppHandle,
     state: &App,
     id: Option<String>,
     overwrite: bool,
+    format: bool,
     cancel: &CancellationToken,
 ) -> Result<Option<serde_json::Value>> {
     ensure!(
-        !overwrite || id.is_some(),
-        "Overwrite is only available for a selected USB drive."
+        !(overwrite || format) || id.is_some(),
+        "Select a USB drive before preparing it."
     );
+    ensure!(!(overwrite && format), "Choose one way to prepare the USB.");
     let job = {
         let mut data = state.data.lock().unwrap();
         data.verified = None;
@@ -425,18 +495,22 @@ async fn export_stock(
             .cloned()
             .context("Download and check the stock package first.")?
     };
-    let drive = if let Some(id) = id {
+    let mut drive = if let Some(id) = id {
         ensure!(
             job.car.media == "USB",
             "This firmware is not listed for USB media. Save it to a local folder instead."
         );
         let drive = usb::selected(&id).await?;
-        ensure!(drive.fs == "exfat", "Choose an exFAT drive.");
+        ensure!(format || drive.fs == "exfat", "Choose an exFAT drive.");
+        ensure!(
+            !format || drive.can_format(),
+            "Select a USB device that nudlr can identify safely for formatting."
+        );
         Some(drive)
     } else {
         None
     };
-    let destination = if let Some(drive) = &drive {
+    let mut destination = if let Some(drive) = &drive {
         drive.root.clone()
     } else {
         let Some(path) = pick(app).await? else {
@@ -456,6 +530,31 @@ async fn export_stock(
     let folder = state.staged(&job);
     let manifest = state.verify(app, &folder, Some(&job.car), cancel).await?;
     guard(drive.as_ref(), cancel).await?;
+    if format {
+        let selected = drive
+            .as_ref()
+            .context("Select a USB drive before formatting it.")?;
+        ensure!(
+            !usb::in_drive(&folder.canonicalize()?, &destination)
+                && !usb::in_drive(&state.root.canonicalize()?, &destination),
+            "nudlr's files are on the selected USB. Choose another drive."
+        );
+        stock::check_usb_capacity(&destination, manifest.total)?;
+        if !confirm_format(app, selected).await? {
+            return Ok(None);
+        }
+        ensure!(!cancel.is_cancelled(), "Stopped.");
+        phase(
+            app,
+            "Formatting the USB as exFAT",
+            "Leave the drive connected.",
+        );
+        let formatted = usb::format_exfat(&selected.id).await
+            .context("Could not finish preparing the USB. Check the volume in your operating system before retrying")?;
+        destination = formatted.root.clone();
+        drive = Some(formatted);
+        guard(drive.as_ref(), cancel).await?;
+    }
     if let Some(drive) = &drive
         && overwrite
         && stock::has_contents(&destination, true)?
@@ -524,11 +623,19 @@ async fn export(
     state: State<'_, App>,
     id: Option<String>,
     overwrite: bool,
+    format: Option<bool>,
 ) -> Response<Option<serde_json::Value>> {
     let work = state.begin().map_err(message)?;
-    export_stock(&app, &state, id, overwrite, &work.cancel)
-        .await
-        .map_err(message)
+    export_stock(
+        &app,
+        &state,
+        id,
+        overwrite,
+        format.unwrap_or(false),
+        &work.cancel,
+    )
+    .await
+    .map_err(message)
 }
 
 #[tauri::command]
@@ -779,6 +886,8 @@ async fn install_update(app: AppHandle, state: State<'_, App>) -> Response<()> {
 #[tauri::command]
 fn link(key: &str) -> Response<()> {
     let url = match key {
+        "nudlr-repo" => "https://github.com/distantsoil/nudlr",
+        "wiki" => "https://github.com/distantsoil/nudlr/wiki",
         "nudlr-release" => "https://github.com/distantsoil/nudlr/releases/latest",
         "release" => "https://github.com/chenxiaolong/nudl/releases/tag/v1.4.0",
         "upstream" => "https://github.com/chenxiaolong/nudl",

@@ -17,7 +17,21 @@ struct Volume {
     fs: Option<String>,
     #[serde(default)]
     label: Option<String>,
+    #[serde(default)]
+    disk_sequence: Option<u64>,
     shared: bool,
+}
+
+impl Volume {
+    fn id(&self) -> Result<String> {
+        Ok(serde_json::to_string(&(
+            &self.root,
+            &self.device,
+            &self.partition,
+            &self.volume,
+            self.disk_sequence,
+        ))?)
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -29,6 +43,23 @@ pub struct Drive {
     pub available: String,
     #[serde(skip)]
     volume: Volume,
+}
+
+impl Drive {
+    pub fn can_format(&self) -> bool {
+        !self.volume.shared
+            && self.volume.partition.is_some()
+            && (!cfg!(target_os = "linux") || self.volume.disk_sequence.is_some())
+    }
+
+    fn is_format_result(&self, source: &Volume, label: &str) -> bool {
+        self.volume.device == source.device
+            && self.volume.partition == source.partition
+            && self.volume.disk_sequence == source.disk_sequence
+            && self.fs == "exfat"
+            && self.label.eq_ignore_ascii_case(label)
+            && self.can_format()
+    }
 }
 
 #[cfg(windows)]
@@ -51,7 +82,7 @@ $volumes = @(foreach($d in Get-Disk | Where-Object { $_.BusType -eq 'USB' -and -
   foreach($p in $parts) {
     $v = Get-Volume -DriveLetter $p.DriveLetter
     if ($v.UniqueId) {
-      @{ root=($p.DriveLetter + ':\'); device=$pnp; volume=$v.UniqueId; fs=[string]$v.FileSystem; label=$v.FileSystemLabel; shared=($parts.Count -gt 1) }
+      @{ root=($p.DriveLetter + ':\'); device=$pnp; partition=[string]$p.PartitionNumber; volume=$v.UniqueId; fs=[string]$v.FileSystem; label=$v.FileSystemLabel; shared=($parts.Count -gt 1) }
     }
   }
 }); ConvertTo-Json -InputObject $volumes -Compress"#;
@@ -67,18 +98,14 @@ $volumes = @(foreach($d in Get-Disk | Where-Object { $_.BusType -eq 'USB' -and -
 }
 
 #[cfg(target_os = "macos")]
+async fn diskutil(args: &[&str]) -> Result<plist::Dictionary> {
+    let output = usb_command(command("/usr/sbin/diskutil").args(args)).await?;
+    Ok(plist::from_bytes(output.as_bytes())?)
+}
+
+#[cfg(target_os = "macos")]
 async fn volumes() -> Result<Vec<Volume>> {
-    use plist::{Dictionary, Value};
-    async fn diskutil(args: &[&str]) -> Result<Dictionary> {
-        let output = run(
-            command("/usr/sbin/diskutil").args(args),
-            &CancellationToken::new(),
-            |_| {},
-            |_| {},
-        )
-        .await?;
-        Ok(plist::from_bytes(output.as_bytes())?)
-    }
+    use plist::Value;
     let list = diskutil(&["list", "-plist", "external", "physical"]).await?;
     let mut result = Vec::new();
     for disk in list
@@ -120,6 +147,7 @@ async fn volumes() -> Result<Vec<Volume>> {
                     partition: Some(id.to_owned()),
                     fs: get("FilesystemType").map(str::to_owned),
                     label: get("VolumeName").map(str::to_owned),
+                    disk_sequence: None,
                     shared: false,
                 });
             }
@@ -133,7 +161,7 @@ async fn volumes() -> Result<Vec<Volume>> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn linux_volumes(json: &str) -> Result<Vec<Volume>> {
+fn linux_volumes(json: &str, disk_sequence: impl Fn(&str) -> Option<u64>) -> Result<Vec<Volume>> {
     #[derive(Deserialize)]
     struct List {
         blockdevices: Vec<Disk>,
@@ -182,6 +210,7 @@ fn linux_volumes(json: &str) -> Result<Vec<Volume>> {
             continue;
         }
         let shared = mounts.len() > 1;
+        let disk_sequence = disk_sequence(&disk.path);
         for (part, root) in mounts {
             if let (Some(uuid), Some(numbers)) = (&part.uuid, &part.numbers)
                 && matches!(part.kind.as_str(), "part" | "disk")
@@ -193,12 +222,20 @@ fn linux_volumes(json: &str) -> Result<Vec<Volume>> {
                     partition: Some(part.path.clone()),
                     fs: part.fstype.clone(),
                     label: part.label.clone(),
+                    disk_sequence,
                     shared,
                 });
             }
         }
     }
     Ok(volumes)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_disk_sequence(device: &str) -> Option<u64> {
+    let name = Path::new(device).strip_prefix("/dev").ok()?.file_name()?;
+    let path = Path::new("/sys/class/block").join(name).join("diskseq");
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
 // NAME is required: without a tree column lsblk prints partitions as flat
@@ -216,6 +253,7 @@ async fn volumes() -> Result<Vec<Volume>> {
             |_| {},
         )
         .await?,
+        linux_disk_sequence,
     )
 }
 
@@ -225,12 +263,7 @@ pub async fn drives() -> Result<Vec<Drive>> {
         let Ok(space) = fs2::available_space(&volume.root) else {
             continue;
         };
-        let id = serde_json::to_string(&(
-            &volume.root,
-            &volume.device,
-            &volume.partition,
-            &volume.volume,
-        ))?;
+        let id = volume.id()?;
         drives.push(Drive {
             id,
             root: volume.root.clone(),
@@ -258,6 +291,164 @@ pub async fn selected(id: &str) -> Result<Drive> {
         .into_iter()
         .find(|drive| drive.id == id)
         .context("That USB drive is no longer mounted. Reconnect it and select it again.")
+}
+
+async fn usb_command(cmd: &mut tokio::process::Command) -> Result<String> {
+    run(cmd, &CancellationToken::new(), |_| {}, |_| {}).await
+}
+
+pub async fn format_exfat(id: &str) -> Result<Drive> {
+    let current = selected(id).await?;
+    ensure!(
+        current.can_format(),
+        "Select a USB device that nudlr can identify safely for formatting."
+    );
+    let random = uuid::Uuid::new_v4().simple().to_string();
+    let label = format!("NUDLR{}", &random[..6]).to_ascii_uppercase();
+    let volume = &current.volume;
+    format_volume(volume, &label).await?;
+    for _ in 0..5 {
+        if let Some(drive) = drives()
+            .await?
+            .into_iter()
+            .find(|drive| drive.is_format_result(volume, &label))
+        {
+            return Ok(drive);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    anyhow::bail!("The formatted USB could not be located. Remount it and select it again.")
+}
+
+#[cfg(windows)]
+async fn format_volume(volume: &Volume, label: &str) -> Result<()> {
+    let script = r#"
+$target = @(foreach($d in Get-Disk | Where-Object { $_.BusType -eq 'USB' -and -not $_.IsBoot -and -not $_.IsSystem }) {
+  $pnp = (Get-CimInstance Win32_DiskDrive -Filter ('Index = ' + $d.Number)).PNPDeviceID
+  if ($pnp -ne $env:NUDLR_FORMAT_DEVICE) { continue }
+  $parts = @(Get-Partition -DiskNumber $d.Number | Where-Object { $_.DriveLetter -match '^[A-Z]$' })
+  if ($parts.Count -ne 1 -or [string]$parts[0].PartitionNumber -ne $env:NUDLR_FORMAT_PARTITION) { continue }
+  $v = Get-Volume -DriveLetter $parts[0].DriveLetter
+  if ($v.UniqueId -eq $env:NUDLR_FORMAT_VOLUME) { $v }
+})
+if ($target.Count -ne 1) { throw 'The selected USB volume changed.' }
+Format-Volume -InputObject $target[0] -FileSystem exFAT -NewFileSystemLabel $env:NUDLR_FORMAT_LABEL -Confirm:$false | Out-Null"#;
+    usb_command(
+        powershell(script)?
+            .env("NUDLR_FORMAT_DEVICE", &volume.device)
+            .env(
+                "NUDLR_FORMAT_PARTITION",
+                volume
+                    .partition
+                    .as_deref()
+                    .context("Missing USB partition")?,
+            )
+            .env("NUDLR_FORMAT_VOLUME", &volume.volume)
+            .env("NUDLR_FORMAT_LABEL", label),
+    )
+    .await?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+async fn format_volume(volume: &Volume, label: &str) -> Result<()> {
+    let part = volume
+        .partition
+        .as_deref()
+        .context("Missing USB volume identifier")?;
+    let info = diskutil(&["info", "-plist", part]).await?;
+    let get = |key| info.get(key).and_then(plist::Value::as_string);
+    ensure!(
+        get("BusProtocol") == Some("USB")
+            && get("MountPoint").map(Path::new) == Some(volume.root.as_path())
+            && get("VolumeUUID").or_else(|| get("DiskUUID")) == Some(volume.volume.as_str()),
+        "The selected USB volume changed."
+    );
+    usb_command(command("/usr/sbin/diskutil").args(["eraseVolume", "ExFAT", label, part])).await?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+async fn format_volume(volume: &Volume, label: &str) -> Result<()> {
+    let part = volume
+        .partition
+        .as_deref()
+        .context("Missing USB partition")?;
+    let (uuid, _) = volume
+        .volume
+        .split_once(':')
+        .context("Missing USB filesystem identity")?;
+    let sequence = volume
+        .disk_sequence
+        .context("Could not identify this USB device for formatting")?;
+    let check_disk = || {
+        ensure!(
+            linux_disk_sequence(&volume.device) == Some(sequence),
+            "The selected USB device changed."
+        );
+        Ok(())
+    };
+    check_no_nested_mounts(&volume.root).await?;
+    let info = usb_command(command("udisksctl").args(["info", "-b", part])).await?;
+    let object = info
+        .lines()
+        .next()
+        .and_then(|line| line.strip_suffix(':'))
+        .context("Could not identify the USB volume in UDisks")?;
+    let path = object
+        .strip_prefix("/org/freedesktop/UDisks2/")
+        .filter(|path| path.starts_with("block_devices/"))
+        .context("Could not identify the USB block device in UDisks")?;
+    let service = "org.freedesktop.UDisks2";
+    let interface = "org.freedesktop.UDisks2.Block";
+    let check_identity = || async {
+        let identity = usb_command(command("busctl").args([
+            "get-property",
+            service,
+            object,
+            interface,
+            "IdUUID",
+        ]))
+        .await?;
+        ensure!(
+            identity
+                .trim()
+                .eq_ignore_ascii_case(&format!("s \"{uuid}\"")),
+            "The selected USB volume changed."
+        );
+        check_disk()
+    };
+    check_identity().await?;
+    usb_command(command("udisksctl").args(["unmount", "-p", path])).await?;
+    check_identity().await?;
+    usb_command(command("busctl").args([
+        "--timeout=120s",
+        "call",
+        service,
+        object,
+        interface,
+        "Format",
+        "sa{sv}",
+        "exfat",
+        "1",
+        "label",
+        "s",
+        label,
+    ]))
+    .await?;
+    check_disk()?;
+    // Successful formatting changes the UUID. Mount the same block object for re-identification.
+    if let Err(error) = usb_command(command("udisksctl").args(["mount", "-p", path])).await {
+        // A desktop automounter may already have mounted it.
+        if !drives()
+            .await?
+            .iter()
+            .any(|drive| drive.is_format_result(volume, label))
+        {
+            return Err(error).context("The USB was formatted. Mount it before retrying");
+        }
+    }
+    Ok(())
 }
 
 pub fn in_drive(path: &Path, root: &Path) -> bool {
@@ -296,7 +487,7 @@ pub async fn check_no_nested_mounts(root: &Path) -> Result<()> {
     .context("Could not check for other filesystems mounted inside the USB")?;
     ensure!(
         mounts.lines().count() == 1,
-        "Unmount other filesystems inside the USB before overwriting it."
+        "Unmount other filesystems inside the USB before preparing it."
     );
     Ok(())
 }
@@ -384,10 +575,55 @@ mod tests {
     #[test]
     fn excludes_external_boot_disks_and_marks_shared_devices() -> Result<()> {
         let data = r#"{"blockdevices":[{"name":"sda","path":"/dev/sda","type":"disk","tran":"usb","mountpoints":["/"]},{"name":"sdb","path":"/dev/sdb","type":"disk","tran":"usb","mountpoints":[null],"children":[{"name":"sdb1","path":"/dev/sdb1","type":"part","tran":"usb","fstype":"exfat","label":"USB 64GB","uuid":"first","maj:min":"8:1","mountpoints":["/run/media/user/USB 64GB"]},{"name":"sdb2","path":"/dev/sdb2","type":"part","tran":"usb","uuid":"second","maj:min":"8:2","mountpoints":["/media/OTHER"]}]}]}"#;
-        let result = linux_volumes(data)?;
+        let result = linux_volumes(data, |_| Some(1))?;
         assert_eq!(result.len(), 2);
         assert!(result.iter().all(|v| v.device == "/dev/sdb" && v.shared));
         assert_eq!(result[0].root, Path::new("/run/media/user/USB 64GB"));
         Ok(())
+    }
+
+    #[test]
+    fn recognizes_only_the_confirmed_volume_after_formatting() {
+        let before = Volume {
+            root: "/media/OLD".into(),
+            device: "/dev/sdb".into(),
+            volume: "old:8:1".into(),
+            partition: Some("/dev/sdb1".into()),
+            fs: Some("vfat".into()),
+            label: Some("OLD".into()),
+            disk_sequence: Some(10),
+            shared: false,
+        };
+        let mut after = Drive {
+            id: "new".into(),
+            root: "/media/NUDLR000001".into(),
+            fs: "exfat".into(),
+            label: "NUDLR000001".into(),
+            available: "200".into(),
+            volume: Volume {
+                volume: "new:8:1".into(),
+                ..before.clone()
+            },
+        };
+        assert!(after.is_format_result(&before, "NUDLR000001"));
+        assert!(!after.is_format_result(&before, "NUDLR000002"));
+        let swapped = Volume {
+            disk_sequence: Some(11),
+            ..before.clone()
+        };
+        assert_ne!(before.id().unwrap(), swapped.id().unwrap());
+        assert!(!after.is_format_result(&swapped, "NUDLR000001"));
+        #[cfg(target_os = "linux")]
+        {
+            after.volume.disk_sequence = None;
+            assert!(!after.can_format());
+            after.volume.disk_sequence = before.disk_sequence;
+        }
+        after.volume.shared = true;
+        assert!(!after.can_format());
+        assert!(!after.is_format_result(&before, "NUDLR000001"));
+        after.volume.shared = false;
+        after.volume.partition = Some("/dev/sdb2".into());
+        assert!(!after.is_format_result(&before, "NUDLR000001"));
     }
 }

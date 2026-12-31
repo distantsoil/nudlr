@@ -12,12 +12,17 @@
     <div class="brand"><svg viewBox="0 0 512 512" width="32" height="32" aria-hidden="true"><rect width="512" height="512" rx="128" fill="currentColor"/><path d="M135 366V146l242 220V146m-61 162 61 58 58-58" fill="none" stroke="var(--button-text)" stroke-width="35" stroke-linecap="round" stroke-linejoin="round"/></svg> nudlr</div>
     <nav aria-label="App sections">
       <button type="button" data-nav="home" aria-current="page">Guided update</button>
+      <hr>
       <button type="button" data-nav="verify">Verify USB</button>
+      <hr>
       <button type="button" data-nav="tools">Source &amp; tools</button>
       <button type="button" data-nav="logs">Logs</button>
-      <button type="button" id="aboutNav" data-nav="about">About</button>
     </nav>
-    <p class="source"><span id="engineStatus">Public stock firmware</span><small>No archive account needed</small></p>
+    <nav class="sidebar-links" aria-label="About and help">
+      <button type="button" id="aboutNav" data-nav="about">About</button>
+      <button type="button" id="wiki">Wiki</button>
+      <p id="appVersion" class="sidebar-version"></p>
+    </nav>
   </aside>
   <main>
     <ol id="steps" aria-label="Update steps" hidden><li>Match vehicle</li><li>Choose destination</li><li>Download &amp; verify</li><li>Finish</li></ol>

@@ -65,9 +65,11 @@ nudlr asks GitHub for a newer release each time it starts and shows **About · U
 ![nudlr showing the stock firmware progress bar and temporary data on disk](docs/screenshots/download.png)
 
 1. **Find your car.** Pick its brand and original market. Match the exact variant and software family to the **Software Version** shown in the car.
-2. **Choose where to save it.** Use an exFAT USB drive or save to an empty folder. If you choose **Overwrite the USB**, back up its files first. A separate confirmation appears before anything is deleted.
-3. **Download.** Leave nudlr open while it downloads to your computer. The bar shows the share of firmware files prepared by size. Temporary files count toward **on disk**, not the percentage. If interrupted, reopen nudlr and choose **Resume this download**.
-4. **Copy, verify, and eject.** Wait for **Safe to remove**, then follow the manufacturer’s update instructions for your model. nudlr does not install anything on the car.
+2. **Choose where to save it.** Use an empty exFAT USB drive, choose to format the selected USB volume as exFAT, or save to an empty folder. Formatting erases all data on that volume. Back it up first. You can leave the drive alone and choose another destination.
+3. **Download.** Leave nudlr open while it downloads to your computer. The bar tracks the size of prepared firmware files and estimates the time left when enough progress is measured. Temporary files appear in the **on disk** count. nudlr retries temporary connection failures and can resume the same release from its staged files.
+4. **Write, verify, and eject.** At **Ready to write to the USB**, choose **Begin**. If you chose to format the volume, confirm the warning before nudlr erases it. Wait for **Safe to remove**, then follow the manufacturer’s update instructions for your model. nudlr does not install anything on the car.
+
+The public downloader offers complete stock releases, including any bundled maps. nudlr verifies the files listed in the release manifest.
 
 File sizes and checksums detect corrupt copies. They do not verify OEM signatures or guarantee compatibility with your vehicle.
 
@@ -88,6 +90,6 @@ nudlr’s original code is licensed under the [Apache License 2.0](LICENSE). Kee
 
 ## Build from source
 
-Install Node.js 22+, Rust 1.94+, and the [Tauri 2 platform prerequisites](https://v2.tauri.app/start/prerequisites/). Then run `npm ci` and `npm start`. On the target OS, `npm run package` writes packages to `src-tauri/target/release/bundle/`. For Windows setup only, use `npm run package -- --bundles nsis`. Linux USB handling needs `lsblk`, `findmnt`, and `udisksctl`. The installed app needs neither Electron nor Node. Local packages are unsigned.
+Install Node.js 22+, Rust 1.94+, and the [Tauri 2 platform prerequisites](https://v2.tauri.app/start/prerequisites/). Then run `npm ci` and `npm start`. On the target OS, `npm run package` writes packages to `src-tauri/target/release/bundle/`. For Windows setup only, use `npm run package -- --bundles nsis`. Linux USB handling needs `lsblk`, `findmnt`, and `udisksctl`. Formatting on Linux also uses `busctl`, UDisks with exFAT formatting support (`exfatprogs`), and a kernel that exposes a disk sequence number in sysfs. The installed app needs neither Electron nor Node. Local packages are unsigned.
 
 On first use, nudlr downloads the pinned [nudl binary release](https://github.com/chenxiaolong/nudl/releases/tag/v1.4.0) directly from upstream and checks its checksum. See the [third-party notice](THIRD-PARTY-NOTICES.md) for source and license details.

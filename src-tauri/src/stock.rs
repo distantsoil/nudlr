@@ -22,6 +22,102 @@ pub const REGIONS: &[&str] = &[
 ];
 const MAX_OUTPUT: usize = 16 * 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DownloadIssue {
+    Stopped,
+    Offline,
+    Connection,
+    ReleaseChanged,
+    Storage,
+    Verification,
+    Other,
+}
+
+impl std::fmt::Display for DownloadIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Stopped => "Download stopped",
+            Self::Offline => "Network unavailable",
+            Self::Connection => "Download service temporarily unreachable",
+            Self::ReleaseChanged => "Selected release changed",
+            Self::Storage => "Insufficient storage",
+            Self::Verification => "Downloaded files failed verification",
+            Self::Other => "Download failed",
+        })
+    }
+}
+
+impl std::error::Error for DownloadIssue {}
+
+pub fn download_issue(error: &anyhow::Error, stopped: bool) -> DownloadIssue {
+    if stopped {
+        return DownloadIssue::Stopped;
+    }
+    if let Some(issue) = error.downcast_ref::<DownloadIssue>() {
+        return *issue;
+    }
+    let message = format!("{error:#}").to_ascii_lowercase();
+    if [
+        "network is unreachable",
+        "no route to host",
+        "network is down",
+        "network is not reachable",
+        "unreachable network",
+        "internet connection appears to be offline",
+    ]
+    .iter()
+    .any(|text| message.contains(text))
+    {
+        return DownloadIssue::Offline;
+    }
+    if [
+        "no space left on device",
+        "not enough space on the disk",
+        "disk full",
+        "disk is full",
+    ]
+    .iter()
+    .any(|text| message.contains(text))
+    {
+        return DownloadIssue::Storage;
+    }
+    if message.contains("certificate") {
+        return DownloadIssue::Other;
+    }
+    let transient_http = error.chain().any(|cause| {
+        cause.downcast_ref::<reqwest::Error>().is_some_and(|err| {
+            err.is_connect()
+                || err.is_timeout()
+                || err.status().is_some_and(|status| {
+                    status.is_server_error() || matches!(status.as_u16(), 408 | 429)
+                })
+        })
+    });
+    if transient_http
+        || [
+            "timed out",
+            "connection reset",
+            "connection refused",
+            "connection aborted",
+            "server closed the connection",
+            "body from connection",
+            "dns error",
+            "failed to lookup address",
+            "no such host is known",
+            "temporary failure in name resolution",
+            "http status server error (5",
+            "http status client error (408",
+            "http status client error (429",
+        ]
+        .iter()
+        .any(|text| message.contains(text))
+    {
+        return DownloadIssue::Connection;
+    }
+    DownloadIssue::Other
+}
+
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
     #[cfg(windows)]
@@ -303,6 +399,13 @@ impl FileList {
 pub struct StagedProgress {
     pub on_disk: u128,
     pub prepared: u128,
+}
+
+// This is an upper bound on space usable by this release. Nudl can reuse or
+// remove staged files as it works. The bound does not estimate temporary peak use.
+pub fn staging_capacity(root: &Path) -> io::Result<u128> {
+    let existing = FileList::default().staged_progress(root)?.on_disk;
+    Ok(u128::from(fs2::available_space(root)?) + existing)
 }
 
 impl FileList {

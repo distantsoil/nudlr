@@ -221,7 +221,6 @@ async fn fetch_stock(
         )
     };
     let resumable = previous.filter(|job| job.car == car && !fresh);
-    let new_stage = resumable.is_none();
     let job = Job {
         car,
         stage: resumable.map_or_else(Uuid::new_v4, |job| job.stage),
@@ -229,15 +228,12 @@ async fn fetch_stock(
     };
     let mut delays = [5, 15, 30].into_iter().enumerate();
     loop {
-        let error = match fetch_stock_attempt(state, app, &job, new_stage, cancel).await {
+        let error = match fetch_stock_attempt(state, app, &job, cancel).await {
             Ok(job) => return Ok(job),
             Err(error) => error,
         };
         let issue = stock::download_issue(&error, cancel.is_cancelled());
-        if !matches!(
-            issue,
-            DownloadIssue::Connection | DownloadIssue::Offline | DownloadIssue::Stalled
-        ) {
+        if !matches!(issue, DownloadIssue::Connection | DownloadIssue::Offline) {
             return Err(error);
         }
         let Some((attempt, delay)) = delays.next() else {
@@ -265,7 +261,6 @@ async fn fetch_stock_attempt(
     state: &App,
     app: &AppHandle,
     job: &Job,
-    new_stage: bool,
     cancel: &CancellationToken,
 ) -> Result<Job> {
     let car = &job.car;
@@ -273,10 +268,9 @@ async fn fetch_stock_attempt(
     let catalog = state.list(app, &car.brand, &car.region, cancel).await?;
     stock::exact_release(&catalog, car).context(DownloadIssue::ReleaseChanged)?;
     let folder = state.staged(job);
-    let check_space = new_stage && !folder.exists();
     fs::create_dir_all(&folder)?;
     state.save(job.clone())?;
-    let free = u128::from(fs2::available_space(&folder)?);
+    let staging_capacity = stock::staging_capacity(&folder)?;
     let tool = state.tool(app, cancel).await?;
     phase(
         app,
@@ -285,7 +279,6 @@ async fn fetch_stock_attempt(
     );
     let transfer = cancel.child_token();
     let mut insufficient = false;
-    let mut stalled = false;
     let files = Mutex::new(stock::FileList::default());
     let mut cmd = command(tool);
     cmd.args([
@@ -309,8 +302,7 @@ async fn fetch_stock_attempt(
             &transfer,
             |line| {
                 if let Some(bytes) = files.lock().unwrap().line(line)
-                    && check_space
-                    && bytes > free
+                    && bytes > staging_capacity
                 {
                     insufficient = true;
                     transfer.cancel();
@@ -334,10 +326,6 @@ async fn fetch_stock_attempt(
                     let bytes = files.listed_bytes();
                     let total = (bytes > 0 && manifest_path.is_file()).then_some(bytes as f64);
                     let inactive = changed_at.elapsed() >= Duration::from_secs(20);
-                    if changed_at.elapsed() >= Duration::from_secs(180) {
-                        stalled = true;
-                        transfer.cancel();
-                    }
                     let _ = app.emit("staging-progress", serde_json::json!({
                         "onDisk": sample.on_disk as f64, "prepared": sample.prepared as f64, "total":total, "inactive":inactive
                     }));
@@ -349,9 +337,6 @@ async fn fetch_stock_attempt(
     let files = files.into_inner().unwrap();
     if insufficient {
         return Err(DownloadIssue::Storage.into());
-    }
-    if stalled {
-        return Err(DownloadIssue::Stalled.into());
     }
     result?;
     phase(app, "Checking the downloaded files", "");
@@ -519,7 +504,7 @@ async fn export_stock(
         ensure!(format || drive.fs == "exfat", "Choose an exFAT drive.");
         ensure!(
             !format || drive.can_format(),
-            "Select a USB device with a single mounted volume to format."
+            "Select a USB device that nudlr can identify safely for formatting."
         );
         Some(drive)
     } else {

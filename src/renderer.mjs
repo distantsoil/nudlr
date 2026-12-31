@@ -89,8 +89,7 @@ await listen('stock-retry', ({ payload: { attempt, delay, issue } }) => {
   if (!busy || $('stop').disabled) return;
   progressSamples = [];
   $('activity').classList.add('warning');
-  $('phase').textContent = issue === 'offline' ? 'Connection lost'
-    : issue === 'stalled' ? 'Download paused' : 'Download connection interrupted';
+  $('phase').textContent = issue === 'offline' ? 'Connection lost' : 'Download connection interrupted';
   $('detail').textContent = `Retrying in ${delay} seconds (attempt ${attempt}). Any downloaded files will be reused.`;
   progress.removeAttribute('value');
   progress.setAttribute('aria-label', 'Waiting to retry');
@@ -346,10 +345,9 @@ function startDownload(fresh = false) {
 }
 
 function downloadInterrupted(issue) {
-  const offline = issue === 'offline' || (['connection', 'stalled'].includes(issue) && !navigator.onLine);
+  const offline = issue === 'offline' || (issue === 'connection' && !navigator.onLine);
   const reasons = {
     connection: 'The download service could not be reached after retrying. Check your connection and try again.',
-    stalled: 'The download stopped making progress after retrying. Check your connection and try again.',
     stopped: 'The download was stopped. You can pick up where it left off.',
     releaseChanged: 'The selected release is no longer an exact match in the public catalog. Choose a release again.',
     storage: 'There isn’t enough free space on this computer for the firmware. Free up space before trying again.',

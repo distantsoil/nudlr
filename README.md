@@ -90,6 +90,6 @@ nudlr’s original code is licensed under the [Apache License 2.0](LICENSE). Kee
 
 ## Build from source
 
-Install Node.js 22+, Rust 1.94+, and the [Tauri 2 platform prerequisites](https://v2.tauri.app/start/prerequisites/). Then run `npm ci` and `npm start`. On the target OS, `npm run package` writes packages to `src-tauri/target/release/bundle/`. For Windows setup only, use `npm run package -- --bundles nsis`. Linux USB handling needs `lsblk`, `findmnt`, and `udisksctl`. Formatting on Linux also uses `busctl` and requires UDisks with exFAT formatting support (`exfatprogs`). The installed app needs neither Electron nor Node. Local packages are unsigned.
+Install Node.js 22+, Rust 1.94+, and the [Tauri 2 platform prerequisites](https://v2.tauri.app/start/prerequisites/). Then run `npm ci` and `npm start`. On the target OS, `npm run package` writes packages to `src-tauri/target/release/bundle/`. For Windows setup only, use `npm run package -- --bundles nsis`. Linux USB handling needs `lsblk`, `findmnt`, and `udisksctl`. Formatting on Linux also uses `busctl`, UDisks with exFAT formatting support (`exfatprogs`), and a kernel that exposes a disk sequence number in sysfs. The installed app needs neither Electron nor Node. Local packages are unsigned.
 
 On first use, nudlr downloads the pinned [nudl binary release](https://github.com/chenxiaolong/nudl/releases/tag/v1.4.0) directly from upstream and checks its checksum. See the [third-party notice](THIRD-PARTY-NOTICES.md) for source and license details.

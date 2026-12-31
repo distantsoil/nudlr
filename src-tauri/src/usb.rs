@@ -17,7 +17,21 @@ struct Volume {
     fs: Option<String>,
     #[serde(default)]
     label: Option<String>,
+    #[serde(default)]
+    disk_sequence: Option<u64>,
     shared: bool,
+}
+
+impl Volume {
+    fn id(&self) -> Result<String> {
+        Ok(serde_json::to_string(&(
+            &self.root,
+            &self.device,
+            &self.partition,
+            &self.volume,
+            self.disk_sequence,
+        ))?)
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -33,12 +47,15 @@ pub struct Drive {
 
 impl Drive {
     pub fn can_format(&self) -> bool {
-        !self.volume.shared && self.volume.partition.is_some()
+        !self.volume.shared
+            && self.volume.partition.is_some()
+            && (!cfg!(target_os = "linux") || self.volume.disk_sequence.is_some())
     }
 
     fn is_format_result(&self, source: &Volume, label: &str) -> bool {
         self.volume.device == source.device
             && self.volume.partition == source.partition
+            && self.volume.disk_sequence == source.disk_sequence
             && self.fs == "exfat"
             && self.label.eq_ignore_ascii_case(label)
             && self.can_format()
@@ -130,6 +147,7 @@ async fn volumes() -> Result<Vec<Volume>> {
                     partition: Some(id.to_owned()),
                     fs: get("FilesystemType").map(str::to_owned),
                     label: get("VolumeName").map(str::to_owned),
+                    disk_sequence: None,
                     shared: false,
                 });
             }
@@ -143,7 +161,7 @@ async fn volumes() -> Result<Vec<Volume>> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn linux_volumes(json: &str) -> Result<Vec<Volume>> {
+fn linux_volumes(json: &str, disk_sequence: impl Fn(&str) -> Option<u64>) -> Result<Vec<Volume>> {
     #[derive(Deserialize)]
     struct List {
         blockdevices: Vec<Disk>,
@@ -192,6 +210,7 @@ fn linux_volumes(json: &str) -> Result<Vec<Volume>> {
             continue;
         }
         let shared = mounts.len() > 1;
+        let disk_sequence = disk_sequence(&disk.path);
         for (part, root) in mounts {
             if let (Some(uuid), Some(numbers)) = (&part.uuid, &part.numbers)
                 && matches!(part.kind.as_str(), "part" | "disk")
@@ -203,12 +222,20 @@ fn linux_volumes(json: &str) -> Result<Vec<Volume>> {
                     partition: Some(part.path.clone()),
                     fs: part.fstype.clone(),
                     label: part.label.clone(),
+                    disk_sequence,
                     shared,
                 });
             }
         }
     }
     Ok(volumes)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_disk_sequence(device: &str) -> Option<u64> {
+    let name = Path::new(device).strip_prefix("/dev").ok()?.file_name()?;
+    let path = Path::new("/sys/class/block").join(name).join("diskseq");
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
 // NAME is required: without a tree column lsblk prints partitions as flat
@@ -226,6 +253,7 @@ async fn volumes() -> Result<Vec<Volume>> {
             |_| {},
         )
         .await?,
+        linux_disk_sequence,
     )
 }
 
@@ -235,12 +263,7 @@ pub async fn drives() -> Result<Vec<Drive>> {
         let Ok(space) = fs2::available_space(&volume.root) else {
             continue;
         };
-        let id = serde_json::to_string(&(
-            &volume.root,
-            &volume.device,
-            &volume.partition,
-            &volume.volume,
-        ))?;
+        let id = volume.id()?;
         drives.push(Drive {
             id,
             root: volume.root.clone(),
@@ -278,7 +301,7 @@ pub async fn format_exfat(id: &str) -> Result<Drive> {
     let current = selected(id).await?;
     ensure!(
         current.can_format(),
-        "Select a USB device with a single mounted volume to format."
+        "Select a USB device that nudlr can identify safely for formatting."
     );
     let random = uuid::Uuid::new_v4().simple().to_string();
     let label = format!("NUDLR{}", &random[..6]).to_ascii_uppercase();
@@ -355,6 +378,16 @@ async fn format_volume(volume: &Volume, label: &str) -> Result<()> {
         .volume
         .split_once(':')
         .context("Missing USB filesystem identity")?;
+    let sequence = volume
+        .disk_sequence
+        .context("Could not identify this USB device for formatting")?;
+    let check_disk = || {
+        ensure!(
+            linux_disk_sequence(&volume.device) == Some(sequence),
+            "The selected USB device changed."
+        );
+        Ok(())
+    };
     check_no_nested_mounts(&volume.root).await?;
     let info = usb_command(command("udisksctl").args(["info", "-b", part])).await?;
     let object = info
@@ -383,7 +416,7 @@ async fn format_volume(volume: &Volume, label: &str) -> Result<()> {
                 .eq_ignore_ascii_case(&format!("s \"{uuid}\"")),
             "The selected USB volume changed."
         );
-        Ok(())
+        check_disk()
     };
     check_identity().await?;
     usb_command(command("udisksctl").args(["unmount", "-p", path])).await?;
@@ -403,6 +436,7 @@ async fn format_volume(volume: &Volume, label: &str) -> Result<()> {
         label,
     ]))
     .await?;
+    check_disk()?;
     // Successful formatting changes the UUID. Mount the same block object for re-identification.
     if let Err(error) = usb_command(command("udisksctl").args(["mount", "-p", path])).await {
         // A desktop automounter may already have mounted it.
@@ -541,7 +575,7 @@ mod tests {
     #[test]
     fn excludes_external_boot_disks_and_marks_shared_devices() -> Result<()> {
         let data = r#"{"blockdevices":[{"name":"sda","path":"/dev/sda","type":"disk","tran":"usb","mountpoints":["/"]},{"name":"sdb","path":"/dev/sdb","type":"disk","tran":"usb","mountpoints":[null],"children":[{"name":"sdb1","path":"/dev/sdb1","type":"part","tran":"usb","fstype":"exfat","label":"USB 64GB","uuid":"first","maj:min":"8:1","mountpoints":["/run/media/user/USB 64GB"]},{"name":"sdb2","path":"/dev/sdb2","type":"part","tran":"usb","uuid":"second","maj:min":"8:2","mountpoints":["/media/OTHER"]}]}]}"#;
-        let result = linux_volumes(data)?;
+        let result = linux_volumes(data, |_| Some(1))?;
         assert_eq!(result.len(), 2);
         assert!(result.iter().all(|v| v.device == "/dev/sdb" && v.shared));
         assert_eq!(result[0].root, Path::new("/run/media/user/USB 64GB"));
@@ -557,6 +591,7 @@ mod tests {
             partition: Some("/dev/sdb1".into()),
             fs: Some("vfat".into()),
             label: Some("OLD".into()),
+            disk_sequence: Some(10),
             shared: false,
         };
         let mut after = Drive {
@@ -572,6 +607,18 @@ mod tests {
         };
         assert!(after.is_format_result(&before, "NUDLR000001"));
         assert!(!after.is_format_result(&before, "NUDLR000002"));
+        let swapped = Volume {
+            disk_sequence: Some(11),
+            ..before.clone()
+        };
+        assert_ne!(before.id().unwrap(), swapped.id().unwrap());
+        assert!(!after.is_format_result(&swapped, "NUDLR000001"));
+        #[cfg(target_os = "linux")]
+        {
+            after.volume.disk_sequence = None;
+            assert!(!after.can_format());
+            after.volume.disk_sequence = before.disk_sequence;
+        }
         after.volume.shared = true;
         assert!(!after.can_format());
         assert!(!after.is_format_result(&before, "NUDLR000001"));

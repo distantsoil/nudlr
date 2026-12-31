@@ -28,7 +28,6 @@ pub enum DownloadIssue {
     Stopped,
     Offline,
     Connection,
-    Stalled,
     ReleaseChanged,
     Storage,
     Verification,
@@ -41,7 +40,6 @@ impl std::fmt::Display for DownloadIssue {
             Self::Stopped => "Download stopped",
             Self::Offline => "Network unavailable",
             Self::Connection => "Download service temporarily unreachable",
-            Self::Stalled => "No new firmware file activity",
             Self::ReleaseChanged => "Selected release changed",
             Self::Storage => "Insufficient storage",
             Self::Verification => "Downloaded files failed verification",
@@ -401,6 +399,13 @@ impl FileList {
 pub struct StagedProgress {
     pub on_disk: u128,
     pub prepared: u128,
+}
+
+// This is an upper bound on space usable by this release. Nudl can reuse or
+// remove staged files as it works. The bound does not estimate temporary peak use.
+pub fn staging_capacity(root: &Path) -> io::Result<u128> {
+    let existing = FileList::default().staged_progress(root)?.on_disk;
+    Ok(u128::from(fs2::available_space(root)?) + existing)
 }
 
 impl FileList {

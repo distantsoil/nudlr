@@ -29,11 +29,19 @@ p { margin: 0 0 16px; max-width: 66ch }
 .surface { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 20px; margin-block: 0 16px }
 .surface > :last-child { margin-bottom: 0 }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; align-items: center }
+.about-grid { display: grid; grid-template-columns: minmax(0,1.12fr) minmax(0,1fr); gap: 14px; margin-bottom: 14px }
+.about-grid .surface { margin: 0 }
+.about-grid .actions { margin-top: 12px; gap: 8px }
+.about-grid p { margin-bottom: 10px }
 button, input, select { font: inherit; color: inherit }
 button { cursor: pointer; border: 1px solid transparent; border-radius: 8px; min-height: 42px; padding: 8px 14px; font-weight: 650; background: var(--button); color: var(--button-text) }
 button:hover:not(:disabled) { filter: brightness(light-dark(.9,1.1)) }
 button:disabled { opacity: .55; cursor: default }
 button.secondary, nav button { color: var(--ink); background: var(--panel); border-color: var(--line) }
+button.brand-button { display: inline-flex; align-items: center; gap: 8px }
+.button-mark { width: 18px; height: 18px; flex: none; background: currentColor; mask: var(--mark) center / contain no-repeat }
+.brand-button-github { --mark: url("marks/github.svg") }
+button.brand-button-kofi { --mark: url("marks/kofi.svg"); background: light-dark(#ffebe5,#452922); border-color: light-dark(#e7a99a,#975d4b); color: light-dark(#932b1e,#ffb19f) }
 button.danger { color: var(--error); background: var(--panel); border-color: var(--error) }
 nav button { border-color: transparent; background: transparent; text-align: start }
 nav button[aria-current] { background: color-mix(in srgb,var(--accent) 12%,var(--panel)); color: var(--accent) }
@@ -44,6 +52,7 @@ input::placeholder { color: var(--muted) }
 small, .muted { color: var(--muted) }
 .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 16px }
 form > label { margin-top: 14px }
+.field-hint { color: var(--muted); font-size: 13px; margin: 7px 0 0 }
 .options { margin-block: 14px; max-height: clamp(190px, 40vh, 370px); overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--panel) }
 .option { display: flex; align-items: center; gap: 12px; padding: 10px 12px; cursor: pointer }
 .option + .option { border-top: 1px solid var(--line) }
@@ -69,5 +78,5 @@ dd { margin: 0; overflow-wrap: anywhere }
   .source { display: none }
   main { padding: 26px 24px 40px }
 }
+@media(max-width:860px) { .about-grid { grid-template-columns: 1fr } }
 @media(max-width:460px) { .fields { grid-template-columns: 1fr } #activity { flex-direction: column; align-items: start } }
-EOF

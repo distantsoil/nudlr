@@ -27,7 +27,7 @@ const $ = (id) => document.getElementById(id);
 const nav = [...document.querySelectorAll('[data-nav]')];
 let app, current, desiredDrive, saved = false, busy = false, canStop = false, log = '', archive;
 let update; // undefined until a check succeeds, null when up to date, otherwise the new version
-let selectors = { brand: '', region: '', software: '' };
+let selectors = { brand: '', region: '', query: '' };
 const formatSize = (bytes) => `${(Number(bytes) / 1e9).toLocaleString(undefined, { maximumFractionDigits: 1 })} GB`;
 const formatTransfer = (bytes) => bytes < 1e9
   ? `${(bytes / 1e6).toLocaleString(undefined, { maximumFractionDigits: 1 })} MB`
@@ -142,6 +142,7 @@ function home() {
 }
 
 const markets = new Intl.DisplayNames(undefined, { type: 'region' });
+const marketName = (code) => code === 'EU' ? 'Europe (EU)' : code === 'ME' ? 'Middle East (ME)' : code === 'RU' ? 'Russia & CIS (RU)' : `${markets.of(code)} (${code})`;
 function select(label, options, value) {
   const node = element('select');
   node.setAttribute('aria-label', label);
@@ -152,17 +153,20 @@ function select(label, options, value) {
 function field(label, control) { const node = element('label', label); node.append(control); return node; }
 
 function vehicle() {
-  const body = page('Identify your car', 'Choose the market where the car was originally sold. Check the installed Software Version under your car’s system information.', 'home', 0);
+  const body = page('Identify your car', 'Choose the brand and the market where the car was originally sold.', 'home', 0);
   const form = element('form');
   const brand = select('Brand', [['', 'Choose a brand'], ['hyundai', 'Hyundai'], ['kia', 'Kia'], ['genesis', 'Genesis']], selectors.brand);
-  const region = select('Original market', [['', 'Choose a market'], ...app.regions.map((code) => [code, code === 'EU' ? 'Europe (EU)' : code === 'ME' ? 'Middle East (ME)' : code === 'RU' ? 'Russia & CIS (RU)' : `${markets.of(code)} (${code})`])], selectors.region);
+  const region = select('Original market', [['', 'Choose a market'], ...app.regions.map((code) => [code, marketName(code)])], selectors.region);
   brand.required = region.required = true;
-  const software = element('input'); software.maxLength = 200; software.value = selectors.software; software.placeholder = 'Optional · use as a matching aid';
+  const search = element('input'); search.type = 'search'; search.maxLength = 200; search.value = selectors.query; search.placeholder = 'e.g. EV6';
+  const hint = element('p', 'Enter a model name or the start of the Software Version shown in your car’s system information.', 'field-hint');
+  hint.id = 'vehicleSearchHint'; search.setAttribute('aria-describedby', hint.id);
   const submit = element('button', 'Find matching vehicles');
-  form.append(group('fields', field('Brand', brand), field('Original market', region)), field('Installed Software Version', software), actions(submit, button('Back', home, true)));
+  form.append(group('fields', field('Brand', brand), field('Original market', region)), field('Model name or Software Version (optional)', search), hint, actions(submit, button('Back', home, true)));
   form.onsubmit = (event) => {
-    event.preventDefault(); selectors = { brand: brand.value, region: region.value, software: software.value.trim() };
-    work('Loading the public vehicle catalog', async () => showCatalog(await api.catalog(selectors.brand, selectors.region)), { stoppable: true });
+    event.preventDefault(); selectors = { brand: brand.value, region: region.value, query: search.value.trim() };
+    work('Loading the public vehicle catalog', async () => showCatalog(await api.catalog(selectors.brand, selectors.region)), { stoppable: true })
+      .then(() => $('catalogSearch')?.focus());
   };
   body.append(form);
 }
@@ -176,11 +180,12 @@ function option(groupName, value, title, subtitle) {
 }
 
 function showCatalog(cars) {
-  const body = page('Confirm the exact vehicle', 'Check the model, original market, and software family. Similar names can refer to different head units.', 'home', 0);
-  if (selectors.software) body.append(surface(details([['Installed software', selectors.software], ['Original market', selectors.region]])));
-  const search = element('input'); search.type = 'search'; search.placeholder = 'Model name, model code, or software prefix'; search.setAttribute('aria-label', 'Filter vehicles');
+  const body = page('Confirm the exact vehicle', `Showing releases for ${marketName(selectors.region)}. Check the model and software family. Similar names can refer to different head units.`, 'home', 0);
+  const search = element('input'); search.id = 'catalogSearch'; search.type = 'search'; search.maxLength = 200; search.value = selectors.query;
+  search.placeholder = 'Model name, model code, or software prefix';
   const matches = group('options'); matches.setAttribute('role', 'group'); matches.setAttribute('aria-label', 'Matching vehicles');
-  const note = element('p', '', 'muted'); note.setAttribute('aria-live', 'polite');
+  const note = element('p', '', 'field-hint'); note.setAttribute('role', 'status');
+  const clear = button('Show all vehicles', () => { search.value = ''; filter(); search.focus(); }, true);
   const check = element('input'); check.type = 'checkbox';
   const checkLabel = element('label', undefined, 'confirm'); checkLabel.replaceChildren(check, 'I checked the model, market, and software family.');
   const next = button('Confirm selected release', () => work('Confirming your selection', async () => {
@@ -189,19 +194,29 @@ function showCatalog(cars) {
     chooseDestination(selection.ready);
   }));
   const update = () => { next.disabled = !check.checked || !matches.querySelector(':checked'); };
+  const visibleCars = cars.flatMap((car, index) => car.selected === car.versions[0] ? [{ car, index }] : []);
   function filter() {
-    const query = search.value.trim().toLowerCase();
-    const results = cars.flatMap((car, index) => car.selected === car.versions[0] &&
-      [car.name, car.id, car.platform, ...car.versions].some((s) => s.toLowerCase().includes(query))
-      ? [option('car', index, car.name, `${car.id} · ${car.versions.join(' / ')} · ${car.media === 'USB' ? 'USB' : car.media === 'SD' ? 'SD' : 'Media not confirmed'}`)] : []);
-    matches.replaceChildren(...results);
+    selectors.query = search.value.trim();
+    const query = selectors.query.toLowerCase();
+    const byName = [], byDetails = [];
+    for (const entry of visibleCars) {
+      const { car } = entry;
+      if (car.name.toLowerCase().includes(query)) byName.push(entry);
+      else if ([car.id, car.platform, ...car.versions].some((value) => value.toLowerCase().includes(query))) byDetails.push(entry);
+    }
+    const results = [...byName, ...byDetails];
+    matches.replaceChildren(...results.map(({ car, index }) => option('car', index, car.name,
+      `${car.id} · ${car.versions.join(' / ')} · ${car.media === 'USB' ? 'USB' : car.media === 'SD' ? 'SD' : 'Media not confirmed'}`)));
     matches.hidden = !results.length;
-    note.textContent = results.length ? `${results.length} matching ${results.length === 1 ? 'release' : 'releases'}` : 'No results. Try a different name, or go back and check the market.';
+    clear.hidden = !query || results.length > 0;
+    checkLabel.hidden = !results.length;
+    note.textContent = results.length ? `${results.length} matching ${results.length === 1 ? 'release' : 'releases'}`
+      : query ? 'No matches. Try a shorter model name or software prefix.' : 'No releases found. Check the brand and original market.';
     check.checked = false; update();
   }
   search.oninput = filter; matches.onchange = () => { check.checked = false; update(); }; check.onchange = update;
-  body.append(search, matches, note, checkLabel, actions(next, button('Change brand or market', vehicle, true)));
-  filter(); search.focus();
+  body.append(field('Filter vehicles', search), note, clear, matches, checkLabel, actions(next, button('Change brand or market', vehicle, true)));
+  filter();
 }
 
 function destinationPicker(verify, accept, reset = () => {}) {
@@ -407,24 +422,36 @@ async function checkUpdate() {
   try { update = await api.checkUpdate(); } finally { showUpdate(); }
 }
 
+function brandButton(label, key, mark) {
+  const control = button(label, () => openLink(key), true);
+  control.classList.add('brand-button', `brand-button-${mark}`);
+  const icon = element('span', undefined, 'button-mark');
+  icon.setAttribute('aria-hidden', 'true');
+  control.prepend(icon);
+  return control;
+}
+
 function about() {
-  const body = page('About nudlr', `Version ${app.version} · Desktop companion built for the nudl project.`, 'about');
+  const body = page('About nudlr', `Version ${app.version} · Desktop companion for the nudl project.`, 'about');
+  const desktop = surface(element('h2', 'Mark Crowle-Groves'),
+    element('p', 'Desktop app developer · distantsoil', 'muted'),
+    actions(brandButton('View on GitHub', 'nudlr-repo', 'github'), brandButton('Support on Ko-fi', 'kofi', 'kofi')),
+    actions(button('GitHub Sponsors', () => openLink('github-sponsors'), true),
+      button('Donate with Stripe', () => openLink('stripe'), true)));
+  const updates = surface(element('h2', 'Updates'),
+    Object.assign(element('p', '', 'muted'), { id: 'updateStatus', role: 'status' }),
+    actions(Object.assign(button('Update and restart', () => work('Downloading the update', api.installUpdate, { stoppable: true })), { id: 'installUpdate' }),
+      button('Check for updates', () => work('Checking for updates', checkUpdate), true),
+      button('Release notes', () => openLink('nudlr-release'), true)));
+  const upstream = surface(element('h2', 'Andrew Gunnerson'),
+    element('p', 'Original downloader developer · chenxiaolong', 'muted'),
+    element('p', `Andrew created nudl, the Navigation Update Downloader. nudlr uses nudl ${app.downloaderVersion} for public vehicle lookup, downloads, resume, and checksum verification.`),
+    actions(button('nudl on GitHub', () => openLink('upstream'), true), button('GPL-3.0-only license', () => openLink('upstream-license'), true)));
+  const archive = surface(element('h2', 'Private firmware archive'),
+    element('p', 'The private archive is independent of the nudl project. Existing account holders can connect under Source & tools.'));
   body.append(
-    surface(element('h2', 'Updates'),
-      Object.assign(element('p'), { id: 'updateStatus' }),
-      actions(Object.assign(button('Update and restart', () => work('Downloading the update', api.installUpdate, { stoppable: true })), { id: 'installUpdate' }),
-        button('Check for updates', () => work('Checking for updates', checkUpdate), true),
-        button('Release notes', () => openLink('nudlr-release'), true))),
-    surface(element('h2', 'Original downloader: Andrew Gunnerson'),
-      element('p', `Andrew (chenxiaolong) created nudl, the Navigation Update Downloader. nudlr uses nudl ${app.downloaderVersion} for public vehicle lookup, downloads, resume, and checksum verification.`),
-      actions(button('Original nudl repository', () => openLink('upstream')), button('GPL-3.0-only license', () => openLink('upstream-license'), true))),
-    surface(element('h2', 'Private firmware archive'),
-      element('p', 'The private archive is independent of the nudl project. Existing account holders can connect under Source & tools.')),
-    surface(element('h2', 'Desktop app: Mark Crowle-Groves'),
-      element('p', 'Mark (distantsoil) built nudlr for the nudl project so owners can prepare stock update media without using a terminal.'),
-      actions(button('Sponsor on GitHub', () => openLink('github-sponsors'), true),
-        button('Support on Ko-fi', () => openLink('kofi'), true),
-        button('Donate with Stripe', () => openLink('stripe'), true))),
+    group('about-grid', desktop, updates),
+    group('about-grid', upstream, archive),
     element('p', 'Unofficial software. Not affiliated with Hyundai, Kia, or Genesis.', 'muted'),
   );
   showUpdate();

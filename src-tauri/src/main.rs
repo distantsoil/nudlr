@@ -779,6 +779,7 @@ async fn install_update(app: AppHandle, state: State<'_, App>) -> Response<()> {
 #[tauri::command]
 fn link(key: &str) -> Response<()> {
     let url = match key {
+        "nudlr-repo" => "https://github.com/distantsoil/nudlr",
         "nudlr-release" => "https://github.com/distantsoil/nudlr/releases/latest",
         "release" => "https://github.com/chenxiaolong/nudl/releases/tag/v1.4.0",
         "upstream" => "https://github.com/chenxiaolong/nudl",

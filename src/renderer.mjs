@@ -171,18 +171,29 @@ function vehicle() {
   body.append(form);
 }
 
-function option(groupName, value, title, subtitle) {
+function option(groupName, value, title, subtitle, tags = []) {
   const label = element('label', undefined, 'option');
   const input = element('input'); input.type = 'radio'; input.name = groupName; input.value = value;
-  const words = element('span'); words.append(element('strong', title), element('small', subtitle));
+  const heading = element('span', undefined, 'option-heading');
+  heading.append(element('strong', title), ...tags.map((tag) => element('small', tag, 'option-tag')));
+  const words = element('span'); words.append(heading, element('small', subtitle));
   label.append(input, words);
   return label;
 }
 
+function headUnitFamily(platform) {
+  const code = platform.trim();
+  switch (code.toUpperCase()) {
+    case 'GEN5_WIDE': return 'Gen5W';
+    case 'CCNC': return 'ccNC';
+    default: return code;
+  }
+}
+
 function showCatalog(cars) {
-  const body = page('Confirm the exact vehicle', `Showing releases for ${marketName(selectors.region)}. Check the model and software family. Similar names can refer to different head units.`, 'home', 0);
+  const body = page('Confirm the exact vehicle', `Showing releases for ${marketName(selectors.region)}. Compare the model, head-unit family, and software version with your car.`, 'home', 0);
   const search = element('input'); search.id = 'catalogSearch'; search.type = 'search'; search.maxLength = 200; search.value = selectors.query;
-  search.placeholder = 'Model name, model code, or software prefix';
+  search.placeholder = 'Model name, model code, head unit, or software prefix';
   const matches = group('options'); matches.setAttribute('role', 'group'); matches.setAttribute('aria-label', 'Matching vehicles');
   const note = element('p', '', 'field-hint'); note.setAttribute('role', 'status');
   const clear = button('Show all vehicles', () => { search.value = ''; filter(); search.focus(); }, true);
@@ -194,19 +205,22 @@ function showCatalog(cars) {
     chooseDestination(selection.ready);
   }));
   const update = () => { next.disabled = !check.checked || !matches.querySelector(':checked'); };
-  const visibleCars = cars.flatMap((car, index) => car.selected === car.versions[0] ? [{ car, index }] : []);
+  const visibleCars = cars.flatMap((car, index) => car.selected === car.versions[0]
+    ? [{ car, index, family: headUnitFamily(car.platform) }] : []);
   function filter() {
     selectors.query = search.value.trim();
     const query = selectors.query.toLowerCase();
     const byName = [], byDetails = [];
     for (const entry of visibleCars) {
-      const { car } = entry;
+      const { car, family } = entry;
       if (car.name.toLowerCase().includes(query)) byName.push(entry);
-      else if ([car.id, car.platform, ...car.versions].some((value) => value.toLowerCase().includes(query))) byDetails.push(entry);
+      else if ([car.id, car.platform, family, ...car.versions].some((value) => value.toLowerCase().includes(query))) byDetails.push(entry);
     }
     const results = [...byName, ...byDetails];
-    matches.replaceChildren(...results.map(({ car, index }) => option('car', index, car.name,
-      `${car.id} · ${car.versions.join(' / ')} · ${car.media === 'USB' ? 'USB' : car.media === 'SD' ? 'SD' : 'Media not confirmed'}`)));
+    matches.replaceChildren(...results.map(({ car, index, family }) => {
+      const media = car.media === 'USB' ? 'USB' : car.media === 'SD' ? 'SD card' : 'Media not confirmed';
+      return option('car', index, car.name, `${car.id} · ${car.versions.join(' / ')}`, [family || 'Head unit unknown', media]);
+    }));
     matches.hidden = !results.length;
     clear.hidden = !query || results.length > 0;
     checkLabel.hidden = !results.length;

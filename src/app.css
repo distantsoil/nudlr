@@ -58,6 +58,9 @@ form > label { margin-top: 14px }
 .option + .option { border-top: 1px solid var(--line) }
 .option:has(input:checked) { background: color-mix(in srgb,var(--accent) 8%,var(--panel)) }
 .option span, .option small { display: block; overflow-wrap: anywhere }
+.option > span { min-width: 0 }
+.option .option-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px }
+.option-tag { border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; background: var(--chrome); font-size: 12px; line-height: 1.3 }
 .option input { flex: none }
 .confirm { display: flex; gap: 9px; align-items: baseline }
 .notice { margin: 0 0 18px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel) }

@@ -275,7 +275,7 @@ function destinationPicker(verify, accept, reset = () => {}) {
     list.replaceChildren(...devices.map((d) => option('drive', d.id, d.label, [],
       element('small', `${d.root} · ${d.fs} · ${formatSize(d.available)} free`))));
     list.hidden = !devices.length;
-    summary.textContent = devices.length ? 'Choose the drive by name and location.' : 'No mounted USB drive found. Connect one, open it in your file manager, and look again.';
+    summary.textContent = devices.length ? 'Choose the drive by name and location.' : 'No mounted USB drive found. Connect one and look again.';
   });
   return { node: group('', list, summary, actions(select, button('Refresh USB drives', refresh, true))), refresh };
 }

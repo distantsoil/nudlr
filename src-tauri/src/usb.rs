@@ -161,39 +161,67 @@ async fn volumes() -> Result<Vec<Volume>> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn linux_volumes(json: &str, disk_sequence: impl Fn(&str) -> Option<u64>) -> Result<Vec<Volume>> {
-    #[derive(Deserialize)]
-    struct List {
-        blockdevices: Vec<Disk>,
+#[derive(Deserialize)]
+struct List {
+    blockdevices: Vec<Disk>,
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Deserialize)]
+struct Disk {
+    path: String,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    size: u64,
+    tran: Option<String>,
+    fstype: Option<String>,
+    label: Option<String>,
+    uuid: Option<String>,
+    #[serde(rename = "maj:min")]
+    numbers: Option<String>,
+    mountpoints: Option<Vec<Option<String>>>,
+    #[serde(default)]
+    children: Vec<Disk>,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn mounted<'a>(disk: &'a Disk, mounts: &mut Vec<(&'a Disk, &'a str)>) {
+    mounts.extend(
+        disk.mountpoints
+            .iter()
+            .flatten()
+            .flatten()
+            .filter(|root| !root.is_empty())
+            .map(|root| (disk, root.as_str())),
+    );
+    for child in &disk.children {
+        mounted(child, mounts);
     }
-    #[derive(Deserialize)]
-    struct Disk {
-        path: String,
-        #[serde(rename = "type")]
-        kind: String,
-        tran: Option<String>,
-        fstype: Option<String>,
-        label: Option<String>,
-        uuid: Option<String>,
-        #[serde(rename = "maj:min")]
-        numbers: Option<String>,
-        mountpoints: Option<Vec<Option<String>>>,
-        #[serde(default)]
-        children: Vec<Disk>,
-    }
-    fn mounted<'a>(disk: &'a Disk, mounts: &mut Vec<(&'a Disk, &'a str)>) {
-        mounts.extend(
-            disk.mountpoints
-                .iter()
-                .flatten()
-                .flatten()
-                .filter(|root| !root.is_empty())
-                .map(|root| (disk, root.as_str())),
-        );
-        for child in &disk.children {
-            mounted(child, mounts);
+}
+
+/// The main partition of each USB disk that has nothing mounted. Other filesystems are
+/// left alone so an external system disk is not offered for formatting.
+#[cfg(any(target_os = "linux", test))]
+fn linux_unmounted(json: &str) -> Result<Vec<String>> {
+    let mut parts = Vec::new();
+    for disk in serde_json::from_str::<List>(json)?.blockdevices {
+        let mut mounts = Vec::new();
+        mounted(&disk, &mut mounts);
+        if disk.kind != "disk" || disk.tran.as_deref() != Some("usb") || !mounts.is_empty() {
+            continue;
+        }
+        let main = disk.children.iter().max_by_key(|part| part.size);
+        let main = main.unwrap_or(&disk);
+        if matches!(main.fstype.as_deref(), Some("vfat" | "exfat" | "ntfs")) {
+            parts.push(main.path.clone());
         }
     }
+    Ok(parts)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_volumes(json: &str, disk_sequence: impl Fn(&str) -> Option<u64>) -> Result<Vec<Volume>> {
     let mut volumes = Vec::new();
     for disk in serde_json::from_str::<List>(json)?.blockdevices {
         if disk.kind != "disk" || disk.tran.as_deref() != Some("usb") {
@@ -241,21 +269,39 @@ fn linux_disk_sequence(device: &str) -> Option<u64> {
 // NAME is required: without a tree column lsblk prints partitions as flat
 // top-level entries, so mounted partitions would be skipped.
 #[cfg(target_os = "linux")]
-const LSBLK_COLUMNS: &str = "NAME,PATH,TYPE,TRAN,FSTYPE,MOUNTPOINTS,LABEL,UUID,MAJ:MIN";
+const LSBLK_COLUMNS: &str = "NAME,PATH,TYPE,SIZE,TRAN,FSTYPE,MOUNTPOINTS,LABEL,UUID,MAJ:MIN";
+
+#[cfg(target_os = "linux")]
+async fn lsblk() -> Result<String> {
+    usb_command(command("lsblk").args(["--json", "--bytes", "--output", LSBLK_COLUMNS])).await
+}
 
 #[cfg(target_os = "linux")]
 async fn volumes() -> Result<Vec<Volume>> {
-    linux_volumes(
-        &run(
-            command("lsblk").args(["--json", "--output", LSBLK_COLUMNS]),
-            &CancellationToken::new(),
-            |_| {},
-            |_| {},
-        )
-        .await?,
-        linux_disk_sequence,
-    )
+    linux_volumes(&lsblk().await?, linux_disk_sequence)
 }
+
+/// Lists USB drives, first mounting any that the desktop shows but has not mounted.
+/// KDE, for example, waits until the drive is opened in the file manager.
+#[cfg(target_os = "linux")]
+pub async fn connected() -> Result<Vec<Drive>> {
+    let mut failed = None;
+    for part in linux_unmounted(&lsblk().await?)? {
+        let mut mount = command("udisksctl");
+        mount.args(["mount", "-b", &part, "--no-user-interaction"]);
+        if let Err(error) = usb_command(&mut mount).await {
+            failed = Some(error.context(format!("Could not mount the USB drive {part}")));
+        }
+    }
+    let drives = drives().await?;
+    match failed {
+        Some(error) if drives.is_empty() => Err(error),
+        _ => Ok(drives),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub use drives as connected;
 
 pub async fn drives() -> Result<Vec<Drive>> {
     let mut drives = Vec::new();
@@ -579,6 +625,25 @@ mod tests {
         assert_eq!(result.len(), 2);
         assert!(result.iter().all(|v| v.device == "/dev/sdb" && v.shared));
         assert_eq!(result[0].root, Path::new("/run/media/user/USB 64GB"));
+        Ok(())
+    }
+
+    #[test]
+    fn mounts_only_the_main_partition_of_unmounted_usb_sticks() -> Result<()> {
+        let part = |path: &str, size: u64, fs: &str, root: Option<&str>| serde_json::json!({"path":path,"type":"part","size":size,"tran":null,"fstype":fs,"mountpoints":[root]});
+        let disk = |path: &str, tran: &str, fs: Option<&str>, children: Vec<serde_json::Value>| serde_json::json!({"path":path,"type":"disk","size":100,"tran":tran,"fstype":fs,"mountpoints":[],"children":children});
+        let data = serde_json::json!({"blockdevices":[
+            disk("/dev/sda", "usb", None, vec![part("/dev/sda1", 1, "vfat", None), part("/dev/sda2", 99, "exfat", None)]),
+            disk("/dev/sdb", "usb", Some("vfat"), vec![]),
+            disk("/dev/sdc", "usb", None, vec![part("/dev/sdc1", 99, "exfat", None), part("/dev/sdc2", 1, "vfat", Some("/media/USED"))]),
+            disk("/dev/sdd", "usb", None, vec![part("/dev/sdd1", 1, "vfat", None), part("/dev/sdd2", 99, "ext4", None)]),
+            disk("/dev/sde", "usb", None, vec![]),
+            disk("/dev/nvme0n1", "nvme", None, vec![part("/dev/nvme0n1p1", 99, "ntfs", None)]),
+        ]});
+        assert_eq!(
+            linux_unmounted(&data.to_string())?,
+            ["/dev/sda2", "/dev/sdb"]
+        );
         Ok(())
     }
 

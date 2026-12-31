@@ -395,7 +395,7 @@ fn stop(state: State<'_, App>) {
 #[tauri::command]
 async fn drives(state: State<'_, App>) -> Response<Vec<Drive>> {
     let _work = state.begin().map_err(message)?;
-    usb::drives().await.map_err(message)
+    usb::connected().await.map_err(message)
 }
 
 #[tauri::command]

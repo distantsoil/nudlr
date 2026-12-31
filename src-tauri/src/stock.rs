@@ -122,7 +122,36 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
     #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    #[cfg(target_os = "linux")]
+    host_env(&mut command);
     command
+}
+
+// The AppImage launcher points LD_LIBRARY_PATH and similar variables at the
+// libraries it bundles. Host tools such as udisksctl and findmnt fail to start with those.
+#[cfg(target_os = "linux")]
+fn host_env(command: &mut Command) {
+    let Some(appdir) = std::env::var_os("APPDIR").filter(|dir| !dir.is_empty()) else {
+        return;
+    };
+    for (key, value) in std::env::vars_os() {
+        match outside_appdir(&value, appdir.as_ref()) {
+            Some(kept) if kept.is_empty() => command.env_remove(key),
+            Some(kept) => command.env(key, kept),
+            None => continue,
+        };
+    }
+}
+
+/// The value without its AppImage entries, or `None` if it has none.
+#[cfg(target_os = "linux")]
+fn outside_appdir(value: &std::ffi::OsStr, appdir: &Path) -> Option<std::ffi::OsString> {
+    let (bundled, host): (Vec<_>, Vec<_>) =
+        std::env::split_paths(value).partition(|path| path.starts_with(appdir));
+    if bundled.is_empty() {
+        return None;
+    }
+    std::env::join_paths(host.iter().filter(|path| !path.as_os_str().is_empty())).ok()
 }
 
 pub async fn run(

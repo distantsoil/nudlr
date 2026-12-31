@@ -57,10 +57,12 @@ form > label { margin-top: 14px }
 .option { display: flex; align-items: center; gap: 12px; padding: 10px 12px; cursor: pointer }
 .option + .option { border-top: 1px solid var(--line) }
 .option:has(input:checked) { background: color-mix(in srgb,var(--accent) 8%,var(--panel)) }
+.option:has(input[name="car"]:checked) { background: color-mix(in srgb,var(--accent) 16%,var(--panel)); outline: 1px solid var(--accent); outline-offset: -1px }
 .option span, .option small { display: block; overflow-wrap: anywhere }
 .option > span { min-width: 0 }
 .option .option-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px }
 .option-tag { border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; background: var(--chrome); font-size: 12px; line-height: 1.3 }
+.option-version { display: block; font-size: 13px }
 .option input { flex: none }
 .confirm { display: flex; gap: 9px; align-items: baseline }
 .notice { margin: 0 0 18px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel) }
@@ -78,6 +80,7 @@ dd { margin: 0; overflow-wrap: anywhere }
   body { grid-template-columns: 1fr; grid-template-rows: auto 1fr }
   .sidebar { padding: 12px 20px; border-inline-end: 0; border-bottom: 1px solid var(--line); flex-direction: row; flex-wrap: wrap; align-items: center; gap: 12px }
   nav { display: flex; flex-wrap: wrap }
+  nav button { padding-inline: 8px }
   .source { display: none }
   main { padding: 26px 24px 40px }
 }

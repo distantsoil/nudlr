@@ -171,12 +171,12 @@ function vehicle() {
   body.append(form);
 }
 
-function option(groupName, value, title, subtitle, tags = []) {
+function option(groupName, value, title, tags, ...details) {
   const label = element('label', undefined, 'option');
   const input = element('input'); input.type = 'radio'; input.name = groupName; input.value = value;
   const heading = element('span', undefined, 'option-heading');
   heading.append(element('strong', title), ...tags.map((tag) => element('small', tag, 'option-tag')));
-  const words = element('span'); words.append(heading, element('small', subtitle));
+  const words = element('span'); words.append(heading, ...details);
   label.append(input, words);
   return label;
 }
@@ -219,7 +219,8 @@ function showCatalog(cars) {
     const results = [...byName, ...byDetails];
     matches.replaceChildren(...results.map(({ car, index, family }) => {
       const media = car.media === 'USB' ? 'USB' : car.media === 'SD' ? 'SD card' : 'Media not confirmed';
-      return option('car', index, car.name, `${car.id} · ${car.versions.join(' / ')}`, [family || 'Head unit unknown', media]);
+      return option('car', index, car.name, [family || 'Head unit unknown', media],
+        element('small', car.id), ...car.versions.map((version) => element('code', version, 'option-version')));
     }));
     matches.hidden = !results.length;
     clear.hidden = !query || results.length > 0;
@@ -243,7 +244,8 @@ function destinationPicker(verify, accept, reset = () => {}) {
     reset();
     list.replaceChildren(); list.hidden = true; select.disabled = true;
     const devices = await api.drives();
-    list.replaceChildren(...devices.map((d) => option('drive', d.id, d.label, `${d.root} · ${d.fs} · ${formatSize(d.available)} free`)));
+    list.replaceChildren(...devices.map((d) => option('drive', d.id, d.label, [],
+      element('small', `${d.root} · ${d.fs} · ${formatSize(d.available)} free`))));
     list.hidden = !devices.length;
     summary.textContent = devices.length ? 'Choose the drive by name and location.' : 'No mounted USB drive found. Connect one and look again.';
   });
@@ -430,6 +432,7 @@ function showUpdate() {
   $('updateStatus').textContent = update ? `nudlr ${update} is available. You have ${app.version}.`
     : update === null ? `You have the latest version, ${app.version}.` : `You have version ${app.version}.`;
   $('installUpdate').hidden = !update;
+  $('checkUpdate').classList.toggle('secondary', Boolean(update));
 }
 async function checkUpdate() {
   update ||= undefined; // A failed check must not leave "latest version" on screen.
@@ -455,7 +458,7 @@ function about() {
   const updates = surface(element('h2', 'Updates'),
     Object.assign(element('p', '', 'muted'), { id: 'updateStatus', role: 'status' }),
     actions(Object.assign(button('Update and restart', () => work('Downloading the update', api.installUpdate, { stoppable: true })), { id: 'installUpdate' }),
-      button('Check for updates', () => work('Checking for updates', checkUpdate), true),
+      Object.assign(button('Check for updates', () => work('Checking for updates', checkUpdate)), { id: 'checkUpdate' }),
       button('Release notes', () => openLink('nudlr-release'), true)));
   const upstream = surface(element('h2', 'Andrew Gunnerson'),
     element('p', 'Original downloader developer · chenxiaolong', 'muted'),

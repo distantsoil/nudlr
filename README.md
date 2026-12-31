@@ -49,6 +49,21 @@ brew install --cask distantsoil/tap/nudlr
 
 On Debian or Ubuntu, download the [Linux x64 DEB][linux-deb]. On other compatible x64 distributions, download the [Linux x64 AppImage][linux-appimage], mark it executable, and open it. USB handling requires `lsblk`, `findmnt`, and `udisksctl`.
 
+#### Uninstall on Linux
+
+Close nudlr first.
+
+- **DEB:** run `sudo apt remove nudlr`.
+- **AppImage:** delete the `nudlr-x86_64.AppImage` file you downloaded. If you or an AppImage launcher added nudlr to the app menu, remove that entry too.
+
+Neither removes nudlr’s saved data, which can include several gigabytes of downloaded firmware and any unfinished download. To delete it as well:
+
+```sh
+rm -rf ~/.local/share/com.distantsoil.nudlr
+```
+
+Firmware you saved to a USB drive or another folder is not affected.
+
 ### Updates
 
 nudlr asks GitHub for a newer release each time it starts and shows **About · Update** when there is one. Open **About** and choose **Update and restart** to install it. You can also check there yourself. Nothing is installed until you choose it, and each update’s signature is checked first. Versions up to 0.1.6 cannot update themselves, so install the next release by hand once.

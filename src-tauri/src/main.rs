@@ -395,7 +395,12 @@ fn stop(state: State<'_, App>) {
 #[tauri::command]
 async fn drives(state: State<'_, App>) -> Response<Vec<Drive>> {
     let _work = state.begin().map_err(message)?;
-    usb::drives().await.map_err(message)
+    usb::connected().await.map_err(message)
+}
+
+#[tauri::command]
+async fn usb_fingerprint() -> Response<String> {
+    usb::fingerprint().await.map_err(message)
 }
 
 #[tauri::command]
@@ -933,7 +938,7 @@ fn main() {
                 let _ = window.emit("close-blocked", ());
             }
         })
-        .invoke_handler(tauri::generate_handler![state, engine, catalog, select, download, stop, drives, inspect_drive, export, verify_usb, eject, archive_connect, archive_disconnect, archive_search, archive_save, check_update, install_update, link])
+        .invoke_handler(tauri::generate_handler![state, engine, catalog, select, download, stop, drives, usb_fingerprint, inspect_drive, export, verify_usb, eject, archive_connect, archive_disconnect, archive_search, archive_save, check_update, install_update, link])
         .run(tauri::generate_context!())
         .expect("could not start nudlr");
 }

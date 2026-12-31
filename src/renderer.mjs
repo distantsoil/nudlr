@@ -11,6 +11,7 @@ const api = {
   download: (fresh, resume) => command('download', { fresh, resume }),
   stop: () => command('stop'),
   drives: () => command('drives'),
+  usbFingerprint: () => command('usb_fingerprint'),
   inspectDrive: (id) => command('inspect_drive', { id }),
   export: (id, format) => command('export', { id: id ?? null, overwrite: false, format }),
   verifyUsb: (id) => command('verify_usb', { id }),
@@ -275,9 +276,24 @@ function destinationPicker(verify, accept, reset = () => {}) {
     list.replaceChildren(...devices.map((d) => option('drive', d.id, d.label, [],
       element('small', `${d.root} · ${d.fs} · ${formatSize(d.available)} free`))));
     list.hidden = !devices.length;
-    summary.textContent = devices.length ? 'Choose the drive by name and location.' : 'No mounted USB drive found. Connect one and look again.';
+    summary.textContent = devices.length ? 'Choose the drive by name and location.' : 'No mounted USB drive found. Drives appear here when you connect them.';
   });
-  return { node: group('', list, summary, actions(select, button('Refresh USB drives', refresh, true))), refresh };
+  const node = group('', list, summary, actions(select, button('Refresh USB drives', refresh, true)));
+  // Looks once, then again whenever a USB drive is plugged in or removed while this screen is open.
+  const watch = async () => {
+    const check = () => api.usbFingerprint().catch(() => known);
+    let known;
+    known = await check();
+    await refresh();
+    while (node.isConnected) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      const now = busy ? known : await check();
+      if (now === known || busy || !node.isConnected) continue;
+      known = now;
+      await refresh();
+    }
+  };
+  return { node, watch };
 }
 
 function chooseDestination(ready = false) {
@@ -311,7 +327,7 @@ function chooseDestination(ready = false) {
       warning.scrollIntoView({ block: 'nearest' });
     }), () => { warning.hidden = true; });
     body.append(picker.node, warning);
-    requestAnimationFrame(() => { if (picker.node.isConnected) picker.refresh(); });
+    requestAnimationFrame(() => { if (picker.node.isConnected) picker.watch(); });
   } else body.append(element('p', 'This release is not listed for USB. You can save the stock files locally.', 'notice'));
   body.append(actions(button(ready ? 'Save to a local folder' : 'Download to this computer', () => {
     desiredDrive = undefined;
@@ -397,7 +413,7 @@ function verified(path, brand) {
 function verify() {
   const body = page('Verify an existing USB', 'Check an existing stock update offline once the downloader is set up. The USB root must contain exactly one firmware manifest.', 'verify');
   const picker = destinationPicker(true, (id) => work('Checking files on the USB', async () => verified((await api.verifyUsb(id)).root)));
-  body.append(picker.node); picker.refresh();
+  body.append(picker.node); picker.watch();
 }
 const openLink = (key) => api.link(key).catch((error) => setError(error.message));
 

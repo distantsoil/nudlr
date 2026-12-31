@@ -29,6 +29,25 @@ fn distinguishes_temporary_download_failures_from_unsafe_retries() {
     assert_eq!(download_issue(&changed, true), DownloadIssue::Stopped);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn host_tools_do_not_inherit_appimage_libraries() {
+    let kept = |value: &str| outside_appdir(value.as_ref(), Path::new("/tmp/.mount_nudlr"));
+    assert_eq!(
+        kept("/tmp/.mount_nudlr/usr/lib/:/tmp/.mount_nudlr/lib64/:"),
+        Some("".into())
+    );
+    assert_eq!(
+        kept("/tmp/.mount_nudlr/usr/bin/:/usr/local/bin:/usr/bin"),
+        Some("/usr/local/bin:/usr/bin".into())
+    );
+    assert_eq!(
+        kept("/tmp/.mount_nudlr//usr/lib/gio/modules"),
+        Some("".into())
+    );
+    assert_eq!(kept("/tmp/.mount_nudlr2/lib:/usr/lib"), None);
+}
+
 const NAME: &str = "EV6_DEMO.ver";
 const HEADER: &str = "+|26Q2|EV6.1|KM|EV6_DEMO|1|1\n";
 const FILE: &str = "EV6_DEMO\\payload|map.tar|1|-873187034|9|1\n";

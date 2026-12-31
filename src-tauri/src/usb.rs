@@ -303,6 +303,44 @@ pub async fn connected() -> Result<Vec<Drive>> {
 #[cfg(not(target_os = "linux"))]
 pub use drives as connected;
 
+/// A cheap value that changes when a USB drive is plugged in or removed. On Linux it leaves
+/// out mount points, so unmounting a stick to eject it does not make nudlr mount it again.
+#[cfg(target_os = "linux")]
+pub async fn fingerprint() -> Result<String> {
+    linux_fingerprint(
+        &usb_command(command("lsblk").args(["--json", "--output", "NAME,TRAN,FSTYPE,UUID"]))
+            .await?,
+    )
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_fingerprint(json: &str) -> Result<String> {
+    let mut list: serde_json::Value = serde_json::from_str(json)?;
+    let disks = list["blockdevices"]
+        .as_array_mut()
+        .context("Could not read the list of drives")?;
+    disks.retain(|disk| disk["tran"] == "usb");
+    Ok(serde_json::to_string(disks)?)
+}
+
+#[cfg(target_os = "macos")]
+pub async fn fingerprint() -> Result<String> {
+    let mut volumes = std::fs::read_dir("/Volumes")?
+        .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+        .collect::<Result<Vec<_>>>()?;
+    volumes.sort();
+    Ok(volumes.join("/"))
+}
+
+#[cfg(windows)]
+pub async fn fingerprint() -> Result<String> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        safe fn GetLogicalDrives() -> u32;
+    }
+    Ok(GetLogicalDrives().to_string())
+}
+
 pub async fn drives() -> Result<Vec<Drive>> {
     let mut drives = Vec::new();
     for volume in volumes().await? {
@@ -625,6 +663,19 @@ mod tests {
         assert_eq!(result.len(), 2);
         assert!(result.iter().all(|v| v.device == "/dev/sdb" && v.shared));
         assert_eq!(result[0].root, Path::new("/run/media/user/USB 64GB"));
+        Ok(())
+    }
+
+    #[test]
+    fn notices_usb_sticks_but_not_other_disks() -> Result<()> {
+        let list = |disks: &str| linux_fingerprint(&format!(r#"{{"blockdevices":[{disks}]}}"#));
+        let internal = r#"{"name":"nvme0n1","tran":"nvme","fstype":null,"uuid":null}"#;
+        // udev fills in the filesystem shortly after the partition first appears.
+        let new = r#"{"name":"sdb","tran":"usb","children":[{"name":"sdb1","tran":null,"fstype":null,"uuid":null}]}"#;
+        let ready = r#"{"name":"sdb","tran":"usb","children":[{"name":"sdb1","tran":null,"fstype":"exfat","uuid":"1"}]}"#;
+        assert_eq!(list("")?, list(internal)?);
+        assert_ne!(list("")?, list(new)?);
+        assert_ne!(list(new)?, list(ready)?);
         Ok(())
     }
 

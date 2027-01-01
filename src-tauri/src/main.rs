@@ -48,6 +48,7 @@ struct Data {
     job: Option<Job>,
     catalog: Vec<Car>,
     chosen: Option<Car>,
+    local_folder: Option<PathBuf>,
     archive: Option<Arc<archive::Session>>,
     archive_ids: HashSet<String>,
     verified: Option<Drive>,
@@ -412,16 +413,57 @@ async fn inspect_drive(state: State<'_, App>, id: String) -> Response<serde_json
     Ok(serde_json::json!({"drive":drive,"occupied":occupied,"canFormat":can_format}))
 }
 
-async fn pick(app: &AppHandle) -> Result<Option<PathBuf>> {
-    let app = app.clone();
+fn check_local_folder(path: &Path, drives: &[Drive], bytes: u128) -> Result<()> {
+    ensure!(
+        path.canonicalize().context("Choose an existing folder.")? == path,
+        "The destination changed. Choose the folder again."
+    );
+    ensure!(
+        !drives.iter().any(|drive| usb::in_drive(path, &drive.root)),
+        "Use the USB destination option for removable USB media."
+    );
+    stock::preflight(path, bytes, false)
+}
+
+#[tauri::command]
+async fn pick_folder(app: AppHandle, state: State<'_, App>) -> Response<Option<PathBuf>> {
+    let _work = state.begin().map_err(message)?;
+    state.data.lock().unwrap().local_folder = None;
     let selected = tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
             .set_title("Choose an empty folder for the stock firmware")
             .blocking_pick_folder()
     })
-    .await?;
-    Ok(selected.map(|path| path.into_path()).transpose()?)
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(selected) = selected else {
+        return Ok(None);
+    };
+    let path = selected.into_path().map_err(|error| error.to_string())?;
+    let folder = path.canonicalize().map_err(|error| error.to_string())?;
+    let drives = usb::drives().await.map_err(message)?;
+    check_local_folder(&folder, &drives, 0).map_err(message)?;
+    // Only the native picker can authorize a local write, never a path from the webview.
+    state.data.lock().unwrap().local_folder = Some(folder);
+    Ok(Some(path))
+}
+
+#[test]
+fn local_folder_must_still_be_empty_after_download() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let folder = root.path().join("Stock update");
+    fs::create_dir(&folder)?;
+    let selected = folder.canonicalize()?;
+    check_local_folder(&selected, &[], 0)?;
+
+    let other = folder.join("other file");
+    fs::write(&other, b"keep")?;
+    assert!(check_local_folder(&selected, &[], 1).is_err());
+    assert_eq!(fs::read(&other)?, b"keep");
+    fs::rename(&folder, root.path().join("moved"))?;
+    assert!(check_local_folder(&selected, &[], 1).is_err());
+    Ok(())
 }
 
 async fn guard(drive: Option<&Drive>, token: &CancellationToken) -> Result<()> {
@@ -518,18 +560,13 @@ async fn export_stock(
     let mut destination = if let Some(drive) = &drive {
         drive.root.clone()
     } else {
-        let Some(path) = pick(app).await? else {
-            return Ok(None);
-        };
-        let path = path.canonicalize()?;
-        ensure!(
-            !usb::drives()
-                .await?
-                .iter()
-                .any(|drive| usb::in_drive(&path, &drive.root)),
-            "Use the USB destination option for removable USB media."
-        );
-        path
+        state
+            .data
+            .lock()
+            .unwrap()
+            .local_folder
+            .take()
+            .context("Choose an empty folder for the stock firmware.")?
     };
     phase(app, "Rechecking the staged files", "");
     let folder = state.staged(&job);
@@ -586,7 +623,11 @@ async fn export_stock(
             .context("Could not clear the USB. Some files may already have been deleted")?;
         guard(Some(drive), cancel).await?;
     }
-    stock::preflight(&destination, manifest.total, drive.is_some())?;
+    if drive.is_some() {
+        stock::preflight(&destination, manifest.total, true)?;
+    } else {
+        check_local_folder(&destination, &usb::drives().await?, manifest.total)?;
+    }
     let count = manifest.files.len() + 1;
     let mut dirs = HashSet::new();
     for (i, file) in manifest
@@ -938,7 +979,7 @@ fn main() {
                 let _ = window.emit("close-blocked", ());
             }
         })
-        .invoke_handler(tauri::generate_handler![state, engine, catalog, select, download, stop, drives, usb_fingerprint, inspect_drive, export, verify_usb, eject, archive_connect, archive_disconnect, archive_search, archive_save, check_update, install_update, link])
+        .invoke_handler(tauri::generate_handler![state, engine, catalog, select, download, stop, drives, usb_fingerprint, inspect_drive, pick_folder, export, verify_usb, eject, archive_connect, archive_disconnect, archive_search, archive_save, check_update, install_update, link])
         .run(tauri::generate_context!())
         .expect("could not start nudlr");
 }

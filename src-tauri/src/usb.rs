@@ -49,7 +49,9 @@ impl Drive {
     pub fn can_format(&self) -> bool {
         !self.volume.shared
             && self.volume.partition.is_some()
-            && (!cfg!(target_os = "linux") || self.volume.disk_sequence.is_some())
+            && (!cfg!(target_os = "linux")
+                || self.volume.disk_sequence.is_some()
+                    && removable_mount(&self.volume.root.to_string_lossy()))
     }
 
     fn is_format_result(&self, source: &Volume, label: &str) -> bool {
@@ -220,6 +222,61 @@ fn linux_unmounted(json: &str) -> Result<Vec<String>> {
     Ok(parts)
 }
 
+fn mount_parts(root: &str) -> Vec<&str> {
+    let mut parts: Vec<_> = root.split('/').filter(|part| !part.is_empty()).collect();
+    // Fedora Atomic desktops keep /home and /mnt under /var.
+    if matches!(parts[..], ["var", "home" | "mnt", ..]) {
+        parts.remove(0);
+    }
+    parts
+}
+
+/// Where people mount their own drives. A drive mounted anywhere else can be used but not formatted.
+fn removable_mount(root: &str) -> bool {
+    matches!(
+        mount_parts(root)[..],
+        ["home", _, _, ..] | ["run", "media", _, ..] | ["media" | "mnt", _, ..]
+    )
+}
+
+/// True if the running system uses this mount, including swap, which lsblk shows as `[SWAP]`.
+#[cfg(any(target_os = "linux", test))]
+fn system_mount(root: &str) -> bool {
+    let parts = mount_parts(root);
+    !root.starts_with('/')
+        || parts.iter().any(|part| matches!(*part, "." | ".."))
+        || match parts[..] {
+            [] | ["home"] | ["home", _] => true,
+            ["run", "media", _, ..] => false,
+            [top, ..] => matches!(
+                top,
+                "bin"
+                    | "boot"
+                    | "cdrom"
+                    | "dev"
+                    | "efi"
+                    | "etc"
+                    | "gnu"
+                    | "lib"
+                    | "lib32"
+                    | "lib64"
+                    | "nix"
+                    | "opt"
+                    | "ostree"
+                    | "proc"
+                    | "root"
+                    | "run"
+                    | "sbin"
+                    | "snap"
+                    | "sys"
+                    | "sysroot"
+                    | "tmp"
+                    | "usr"
+                    | "var"
+            ),
+        }
+}
+
 #[cfg(any(target_os = "linux", test))]
 fn linux_volumes(json: &str, disk_sequence: impl Fn(&str) -> Option<u64>) -> Result<Vec<Volume>> {
     let mut volumes = Vec::new();
@@ -229,12 +286,8 @@ fn linux_volumes(json: &str, disk_sequence: impl Fn(&str) -> Option<u64>) -> Res
         }
         let mut mounts = Vec::new();
         mounted(&disk, &mut mounts);
-        if mounts.iter().any(|(_, root)| {
-            !["/run/media/", "/media/", "/mnt/"]
-                .iter()
-                .any(|prefix| root.starts_with(prefix))
-                || root.split('/').any(|part| matches!(part, "." | ".."))
-        }) {
+        // One system mount rules out the whole disk.
+        if mounts.iter().any(|(_, root)| system_mount(root)) {
             continue;
         }
         let shared = mounts.len() > 1;
@@ -663,6 +716,55 @@ mod tests {
         assert_eq!(result.len(), 2);
         assert!(result.iter().all(|v| v.device == "/dev/sdb" && v.shared));
         assert_eq!(result[0].root, Path::new("/run/media/user/USB 64GB"));
+        Ok(())
+    }
+
+    #[test]
+    fn lists_usb_at_any_mount_point_unless_its_disk_runs_the_system() -> Result<()> {
+        let roots = |mounts: &[&str]| -> Result<Vec<PathBuf>> {
+            let parts: Vec<_> = mounts.iter().enumerate().map(|(i, root)| serde_json::json!({"path":format!("/dev/sdb{}", i + 1),"type":"part","tran":null,"fstype":"exfat","label":"USB 64GB","uuid":"6B33-F1BF","maj:min":format!("8:{}", 17 + i),"mountpoints":[root]})).collect();
+            let data = serde_json::json!({"blockdevices":[{"path":"/dev/sdb","type":"disk","tran":"usb","mountpoints":[null],"children":parts}]});
+            Ok(linux_volumes(&data.to_string(), |_| Some(1))?
+                .into_iter()
+                .map(|volume| volume.root)
+                .collect())
+        };
+        let usb = "/home/user/Documents/USB64";
+        for (root, formattable) in [
+            (usb, true),
+            ("/var/home/user/USB64", true),
+            ("/run/media/user/USB64", true),
+            ("/media/USB64", true),
+            ("/mnt/usb", true),
+            ("/mnt", false),
+            ("/data/usb", false),
+            ("/usb", false),
+        ] {
+            assert_eq!(roots(&[root])?, [Path::new(root)]);
+            assert_eq!(removable_mount(root), formattable, "{root}");
+        }
+        for system in [
+            "/",
+            "/boot",
+            "/boot/efi",
+            "/efi",
+            "/usr",
+            "/var",
+            "/var/lib/docker",
+            "/nix/store",
+            "/home",
+            "/home/user",
+            "/home/user/",
+            "/var/home",
+            "/var/home/user",
+            "/run/archiso/bootmnt",
+            "/cdrom",
+            "[SWAP]",
+            "/home/user/../other",
+        ] {
+            assert!(roots(&[system])?.is_empty(), "{system}");
+            assert!(roots(&[usb, system])?.is_empty(), "{system}");
+        }
         Ok(())
     }
 

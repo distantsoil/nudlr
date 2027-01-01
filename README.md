@@ -80,7 +80,7 @@ nudlr asks GitHub for a newer release each time it starts and shows **About · U
 ![nudlr showing the stock firmware progress bar and temporary data on disk](docs/screenshots/download.png)
 
 1. **Find your car.** Pick its brand and original market. Match the exact variant and software family to the **Software Version** shown in the car.
-2. **Choose where to save it.** Use an empty exFAT USB drive, choose to format the selected USB volume as exFAT, or save to an empty folder. Formatting erases all data on that volume. Back it up first. You can leave the drive alone and choose another destination.
+2. **Choose where to save it.** Select **Download to this computer** to pick an empty folder. Check the path before starting or select **Change destination**. nudlr downloads to its own storage first, then copies the verified files to your folder automatically. For USB, use an empty exFAT drive or choose to format the selected USB volume as exFAT. Formatting erases all data on that volume. Back it up first.
 3. **Download.** Leave nudlr open while it downloads to your computer. The bar tracks the size of prepared firmware files and estimates the time left when enough progress is measured. Temporary files appear in the **on disk** count. nudlr retries temporary connection failures and can resume the same release from its staged files.
 4. **Write, verify, and eject.** At **Ready to write to the USB**, choose **Begin**. If you chose to format the volume, confirm the warning before nudlr erases it. Wait for **Safe to remove**, then follow the manufacturer’s update instructions for your model. nudlr does not install anything on the car.
 

@@ -13,6 +13,7 @@ const api = {
   drives: () => command('drives'),
   usbFingerprint: () => command('usb_fingerprint'),
   inspectDrive: (id) => command('inspect_drive', { id }),
+  pickFolder: () => command('pick_folder'),
   export: (id, format) => command('export', { id: id ?? null, overwrite: false, format }),
   verifyUsb: (id) => command('verify_usb', { id }),
   eject: () => command('eject'),
@@ -26,7 +27,7 @@ const api = {
 };
 const $ = (id) => document.getElementById(id);
 const nav = [...document.querySelectorAll('[data-nav]')];
-let app, current, desiredDrive, saved = false, busy = false, canStop = false, log = '', archive;
+let app, current, saved = false, busy = false, canStop = false, log = '', archive;
 let update; // undefined until a check succeeds, null when up to date, otherwise the new version
 let selectors = { brand: '', region: '', query: '' };
 const formatSize = (bytes) => `${(Number(bytes) / 1e9).toLocaleString(undefined, { maximumFractionDigits: 1 })} GB`;
@@ -147,7 +148,7 @@ async function work(label, action, { stoppable = false, onError } = {}) {
   progress.removeAttribute('value');
   progress.setAttribute('aria-label', label);
   $('activity').hidden = false; $('stop').hidden = !stoppable; $('stop').disabled = false;
-  try { await action(); }
+  try { return await action(); }
   catch (error) { if (onError?.(error) !== true) setError(error.message); }
   finally {
     busy = false; canStop = false;
@@ -164,8 +165,8 @@ function home() {
     const job = app.job;
     body.append(surface(element('h2', job.ready ? 'Downloaded release' : 'Unfinished download'), details([['Vehicle', job.car.name], ['Release', job.car.selected]]),
       actions(button(job.ready ? 'Choose where to save it' : 'Resume this download', () => {
-        current = job.car; saved = true; desiredDrive = undefined;
-        if (job.ready) chooseDestination(true); else startDownload();
+        current = job.car; saved = true;
+        chooseDestination(job.ready);
       }, true))));
   }
 }
@@ -230,7 +231,7 @@ function showCatalog(cars) {
   const checkLabel = element('label', undefined, 'confirm'); checkLabel.replaceChildren(check, 'I checked the model, market, and software family.');
   const next = button('Confirm selected release', () => work('Confirming your selection', async () => {
     const selection = await api.select(Number(matches.querySelector(':checked').value));
-    current = selection.car; saved = false; desiredDrive = undefined;
+    current = selection.car; saved = false;
     chooseDestination(selection.ready);
   }));
   const update = () => { next.disabled = !check.checked || !matches.querySelector(':checked'); };
@@ -297,8 +298,9 @@ function destinationPicker(verify, accept, reset = () => {}) {
 }
 
 function chooseDestination(ready = false) {
-  desiredDrive = undefined;
-  const body = page(ready ? 'Save the verified release' : 'Choose a destination', ready ? 'Write the verified release to a USB drive or save it to an empty folder.' : 'The download is saved to your computer first. Choose where to put the verified files.', 'home', ready ? 2 : 1);
+  const body = page(ready ? 'Save the verified release' : 'Choose a destination', current.media === 'USB'
+    ? 'Choose a USB drive or an empty folder on your computer for the verified files.'
+    : 'This release is not listed for USB. Choose an empty folder on your computer.', 'home', ready ? 2 : 1);
   body.append(surface(details([['Vehicle', current.name], ['Release', current.selected], ['Market', current.region]])));
   if (current.media === 'USB') {
     const warning = group('notice warning drive-warning');
@@ -307,13 +309,11 @@ function chooseDestination(ready = false) {
       warning.hidden = true;
       const { drive, occupied, canFormat } = await api.inspectDrive(id);
       if (!occupied && drive.fs === 'exfat') {
-        desiredDrive = drive;
-        confirmDestination(ready);
+        confirmDestination(ready, drive);
         return;
       }
       const format = button('Format as exFAT', () => {
-        desiredDrive = { ...drive, format: true };
-        confirmDestination(ready);
+        confirmDestination(ready, { ...drive, format: true });
       });
       format.className = 'danger';
       warning.replaceChildren(
@@ -328,39 +328,47 @@ function chooseDestination(ready = false) {
     }), () => { warning.hidden = true; });
     body.append(picker.node, warning);
     requestAnimationFrame(() => { if (picker.node.isConnected) picker.watch(); });
-  } else body.append(element('p', 'This release is not listed for USB. You can save the stock files locally.', 'notice'));
-  body.append(actions(button(ready ? 'Save to a local folder' : 'Download to this computer', () => {
-    desiredDrive = undefined;
-    if (ready) copy(); else confirmDestination(false);
+  }
+  body.append(actions(button(ready ? 'Save to a local folder' : 'Download to this computer', async () => {
+    const root = await work('Choose an empty folder', api.pickFolder);
+    if (!root) return;
+    if (ready) copy({ root }); else confirmDestination(false, { root });
   }, current.media === 'USB'), button('Change vehicle', vehicle, true)));
 }
 
-function confirmDestination(ready) {
-  const format = desiredDrive?.format;
+function releaseDetails(destination) {
+  const location = destination.id ? `${destination.label} · ${destination.root}` : destination.root;
+  return surface(details([['Vehicle', current.name], ['Release', current.selected], ['Destination', location]]));
+}
+
+function confirmDestination(ready, destination) {
+  const { format } = destination;
   const intro = ready
     ? format ? 'nudlr will ask before formatting the USB as exFAT.' : 'nudlr will check the USB again before writing the release.'
+    : !destination.id ? 'nudlr downloads to temporary storage first, then copies the verified files to the folder below.'
     : format ? 'The USB stays untouched until the download is verified and you confirm formatting.' : 'The downloader lists file sizes at the start. Free space is checked again before the USB copy.';
   const body = page(ready ? 'Ready to write to the USB' : 'Ready to download', intro, 'home', ready ? 2 : 1);
   if (ready && format) body.append(element('p', 'Formatting erases all data on the selected USB volume.', 'notice warning'));
-  body.append(surface(details([['Vehicle', current.name], ['Release', current.selected], ['Destination', desiredDrive ? `${desiredDrive.label} · ${desiredDrive.root}` : 'Local staging folder']])),
-    actions(button(ready ? 'Begin' : 'Start download', ready ? copy : () => startDownload()), button('Change destination', () => chooseDestination(ready), true)));
+  body.append(releaseDetails(destination),
+    actions(button(ready ? 'Begin' : saved ? 'Resume download' : 'Start download', () => ready ? copy(destination) : startDownload(destination)),
+      button('Change destination', () => chooseDestination(ready), true)));
 }
 
-function startDownload(fresh = false) {
-  page('Download in progress', 'nudlr saves the release to your computer first. You can leave this window open while it downloads.', 'home', 2)
-    .append(surface(details([['Vehicle', current.name], ['Release', current.selected]])));
-  return work('Starting download', async () => {
-    app.job = await api.download(fresh, saved);
-    if (desiredDrive) confirmDestination(true); else chooseDestination(true);
-  }, { stoppable: true, onError: (error) => {
+async function startDownload(destination, fresh = false) {
+  page('Download in progress', 'Keep this window open while nudlr downloads and verifies the release.', 'home', 2)
+    .append(releaseDetails(destination));
+  const job = await work('Starting download', () => api.download(fresh, saved), { stoppable: true, onError: (error) => {
     const failure = error.cause;
     if (failure && Object.hasOwn(failure, 'job')) app.job = failure.job;
-    downloadInterrupted(failure?.issue);
+    downloadInterrupted(failure?.issue, destination);
     return true;
   } });
+  if (!job) return;
+  app.job = job;
+  if (destination.id) confirmDestination(true, destination); else copy(destination);
 }
 
-function downloadInterrupted(issue) {
+function downloadInterrupted(issue, destination) {
   const offline = issue === 'offline' || (issue === 'connection' && !navigator.onLine);
   const reasons = {
     connection: 'The download service could not be reached after retrying. Check your connection and try again.',
@@ -380,24 +388,33 @@ function downloadInterrupted(issue) {
     const canResume = issue !== 'verification' && staged
       && ['brand', 'region', 'id', 'selected', 'fingerprint'].every((key) => staged[key] === current[key]);
     const label = issue === 'verification' ? 'Start a fresh download' : canResume ? 'Resume download' : 'Try again';
-    choices.push(button(label, () => startDownload(issue === 'verification')));
+    choices.push(button(label, () => startDownload(destination, issue === 'verification')));
   }
   choices.push(button('Choose another vehicle', vehicle, choices.length > 0));
-  body.append(warning, surface(details([['Vehicle', current.name], ['Release', current.selected]])), actions(...choices));
+  body.append(warning, releaseDetails(destination), actions(...choices));
 }
 
-function copy() {
+function copy(destination) {
+  if (!destination.id) {
+    page('Saving stock files', 'Keep this window open while nudlr copies and checks the files.', 'home', 2)
+      .append(releaseDetails(destination));
+  }
   return work('Preparing to copy the verified release', async () => {
-    const format = desiredDrive?.format === true;
-    const result = await api.export(desiredDrive?.id, format);
+    const format = destination.format === true;
+    const result = await api.export(destination.id, format);
     if (!result) {
       if (format) chooseDestination(true);
       return;
     }
     if (result.usb) verified(result.destination, result.brand);
     else page('Stock files saved', 'The copied files passed the size and CRC32 checks.', 'home', 3)
-      .append(surface(details([['Folder', result.destination], ['Release', current.selected]])), actions(button('Finish', home)));
-  });
+      .append(surface(details([['Folder', destination.root], ['Release', current.selected]])), actions(button('Finish', home)));
+  }, { onError: () => {
+    if (!destination.id) {
+      page('Could not save stock files', 'The verified download is still available. Choose an empty folder to try again.', 'home', 2)
+        .append(releaseDetails(destination), actions(button('Change destination', () => chooseDestination(true))));
+    }
+  } });
 }
 
 function verified(path, brand) {

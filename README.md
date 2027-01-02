@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/built_with-Rust-b7410e?logo=rust" alt="Built with Rust"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-blue" alt="License: Apache 2.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-blue" alt="License: AGPL-3.0-only"></a>
   <a href="#windows"><img src="https://img.shields.io/badge/platform-Windows-333" alt="Windows"></a>
   <a href="#macos"><img src="https://img.shields.io/badge/platform-macOS-333?logo=apple" alt="macOS"></a>
   <a href="#linux"><img src="https://img.shields.io/badge/platform-Linux-333?logo=linux&amp;logoColor=white" alt="Linux"></a>
@@ -101,7 +101,7 @@ The private archive is independent of the nudl project. Existing account holders
 
 ## License
 
-nudlr’s original code is licensed under the [Apache License 2.0](LICENSE). Keep the applicable credits in [NOTICE](NOTICE) when redistributing nudlr or a derivative, as described in section 4 of the license. The separate nudl downloader remains GPL-3.0-only; see [third-party notices](THIRD-PARTY-NOTICES.md).
+Starting with v0.1.12, nudlr’s original code is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`). This does not change the Apache-2.0 license granted for copies of earlier releases. See [NOTICE](NOTICE) for credits and [third-party notices](THIRD-PARTY-NOTICES.md) for the separate GPL-3.0-only nudl downloader.
 
 ## Build from source
 

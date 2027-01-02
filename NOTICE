@@ -5,5 +5,5 @@ Mark Crowle-Groves created nudlr, the desktop companion for nudl.
 Andrew Gunnerson (chenxiaolong) and the nudl contributors created and
 maintain the Navigation Update Downloader used for public stock firmware.
 
-The original nudlr code is licensed under Apache-2.0. See LICENSE.
+The original nudlr code is licensed under AGPL-3.0-only. See LICENSE.
 The separate nudl downloader remains GPL-3.0-only. See THIRD-PARTY-NOTICES.md.

@@ -1,7 +1,7 @@
 {
   "name": "nudlr",
-  "version": "0.1.11",
-  "license": "Apache-2.0",
+  "version": "0.1.12",
+  "license": "AGPL-3.0-only",
   "private": true,
   "description": "Guided stock infotainment firmware downloads and USB preparation",
   "type": "module",
